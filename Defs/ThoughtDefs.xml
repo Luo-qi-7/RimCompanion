@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <ThoughtDef>
+    <defName>RimCompanion_NearProtagonist</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>陪在主角身边</label>
+        <description>只要待在主角身边，心里就安定。+5 心情。</description>
+        <baseMoodEffect>5</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistHappy</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角今天很开心</label>
+        <description>看到主角心情不错，自己也跟着高兴。+3 心情。</description>
+        <baseMoodEffect>3</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistSad</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角心情低落</label>
+        <description>主角情绪不好，自己心里也沉甸甸的。-4 心情。</description>
+        <baseMoodEffect>-4</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistHungry</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角饿着肚子</label>
+        <description>主角还饿着，自己也没心思吃东西。-4 心情。</description>
+        <baseMoodEffect>-4</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistTired</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角累坏了</label>
+        <description>主角看起来很疲惫，自己忍不住担心。-3 心情。</description>
+        <baseMoodEffect>-3</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistInjured</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角受伤了</label>
+        <description>主角身上带伤，自己怎么能不担心。-6 心情。</description>
+        <baseMoodEffect>-6</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistDowned</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角倒下了</label>
+        <description>主角倒下了，自己心急如焚。-10 心情。</description>
+        <baseMoodEffect>-10</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistFar</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>离主角太远了</label>
+        <description>离主角太远，心里总有点不踏实。-2 心情。</description>
+        <baseMoodEffect>-2</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistDead</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>主角离开了</label>
+        <description>主角已经不在了，心里空落落的。-20 心情。</description>
+        <baseMoodEffect>-20</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+</Defs>

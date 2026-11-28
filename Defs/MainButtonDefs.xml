@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <MainButtonDef>
+    <defName>RimCompanionChat</defName>
+    <label>陪伴</label>
+    <description>和陪伴助手聊天，绑定助手殖民者与主角殖民者。</description>
+    <tabWindowClass>RimCompanion.MainTabWindow_Companion</tabWindowClass>
+    <order>81</order>
+    <minimized>false</minimized>
+    <iconPath>UI/CompanionIcon</iconPath>
+  </MainButtonDef>
+</Defs>
