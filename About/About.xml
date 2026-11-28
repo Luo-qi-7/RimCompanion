@@ -3,11 +3,11 @@
   <name>陪伴</name>
   <author>大肥鱼</author>
   <packageId>local.rimcompanion</packageId>
-  <modVersion>0.1.0</modVersion>
+  <modVersion>0.2.0</modVersion>
   <supportedVersions>
     <li>1.6</li>
   </supportedVersions>
-  <description>绑定一个助手控制的殖民者和一个主角殖民者；游戏内聊天、助手标记、接管/交回控制，以及“陪在主角身边 +5 心情”的自定义想法。</description>
+  <description>绑定一个由 AI 控制的殖民者和一个主角殖民者，在游戏内直接聊天并下达自然语言指令。支持跟随、砍树、采集、治疗、救援、战斗等行动，以及自定义头顶标记、接管/交回控制和会随主角状态变化的陪伴心情。独立 C# 实现，仅需 Harmony，无需 Python 或外部程序。</description>
   <modDependencies>
     <li>
       <packageId>brrainz.harmony</packageId>
