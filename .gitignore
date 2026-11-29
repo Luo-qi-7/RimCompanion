@@ -5,3 +5,5 @@ obj/
 *.zip
 *.log
 .vs/
+tool_catalog.txt
+tool_catalog_full.txt

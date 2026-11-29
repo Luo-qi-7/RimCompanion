@@ -4,22 +4,21 @@ using Verse;
 
 namespace RimCompanion
 {
-    // The AI pawn keeps its visible skill progression, but every skill counts as at least 10
-    // when the game asks for its effective level.
-    [HarmonyPatch(typeof(SkillRecord), "Level", MethodType.Getter)]
-    public static class Patch_SkillRecord_Level
+    // Keep stat calculations (ConstructionSpeed, ConstructionSuccessChance, etc.) valid for the AI pawn.
+    [HarmonyPatch(typeof(SkillRecord), "TotallyDisabled", MethodType.Getter)]
+    public static class Patch_SkillRecord_TotallyDisabled
     {
-        public static void Postfix(SkillRecord __instance, ref int __result)
+        public static void Postfix(SkillRecord __instance, ref bool __result)
         {
-            if (__result >= 10) return;
+            if (!__result) return;
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             if (comp == null) return;
             Pawn pawn = Traverse.Create(__instance).Field("pawn").GetValue<Pawn>();
-            if (pawn != null && comp.IsCompanion(pawn)) __result = 10;
+            if (pawn != null && comp.IsCompanion(pawn)) __result = false;
         }
     }
 
-    // The AI pawn ignores childhood/backstory work-type and work-tag restrictions.
+    // The AI pawn ignores all vanilla work-type/work-tag restrictions.
     [HarmonyPatch(typeof(Pawn), "WorkTagIsDisabled")]
     public static class Patch_Pawn_WorkTagIsDisabled
     {

@@ -18,8 +18,10 @@ namespace RimCompanion
         public int z;
         public string target;
         public string action;
+        public string preset;
         public string need;
         public float amount;
+        public int durationDays;
         public string care;
     }
 
@@ -51,6 +53,33 @@ namespace RimCompanion
 
     public static class CompanionBrain
     {
+        public static string BuildChatSystemPrompt()
+        {
+            CompanionSettings s = RimCompanionMod.Settings;
+            if (s == null) return "";
+            string persona = string.IsNullOrEmpty(s.personaPrompt) ? CompanionSettings.DefaultPersonaPrompt : s.personaPrompt;
+            string companion = string.IsNullOrEmpty(s.companionPawnName) ? "助手" : s.companionPawnName;
+            string protagonist = string.IsNullOrEmpty(s.protagonistPawnName) ? "主角" : s.protagonistPawnName;
+            persona = persona.Replace("{助手名}", companion).Replace("{主角名}", protagonist)
+                             .Replace("{companionName}", companion).Replace("{protagonistName}", protagonist);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(persona);
+            sb.AppendLine();
+            sb.AppendLine("当前场景（只作背景，不要逐条汇报，也不要照抄）：");
+            sb.AppendLine(GameComponent_Companion.BuildChatStateText());
+            sb.AppendLine();
+            sb.AppendLine("聊天规则：像和熟人发微信，先接住主角刚说的那句话；可以接梗、吐槽、撒娇、反问，但不要客服腔、不要每句都汇报状态、不要提工具名/数值/系统字段。回答 1-3 句，尽量具体、带一点自己的情绪，不要重复最近说过的话。");
+            sb.AppendLine("只有主角明确让你做事时才返回动作；日常闲聊返回空 actions。不要假装已经做完，没执行就别说“我去了”。");
+            sb.AppendLine("返回纯 JSON：{\"reply\":\"...\",\"actions\":[{\"tool\":\"...\",...}]}");
+            sb.AppendLine("常用动作：follow_player、move_to、chop_nearest_tree、harvest_nearest_berry、haul_nearest、plan_starter_base、plan_preset_room、treat_player、rescue_player、attack_all、add_mood、say。其他殖民地工具在你确定要做时也可用，但不要把它们写进普通聊天。");
+            return sb.ToString();
+        }
+
+        public static void AskChatAsync(string message, Action<string> onContent, Action<string> onError)
+        {
+            AskAsync(message, onContent, onError, true);
+        }
+
         public static string BuildSystemPrompt()
         {
             CompanionSettings s = RimCompanionMod.Settings;
@@ -69,24 +98,74 @@ namespace RimCompanion
             sb.AppendLine();
             sb.AppendLine("你只能返回一个 JSON 对象，不要 Markdown，不要额外解释。");
             sb.AppendLine("格式：{\"reply\":\"给玩家看的1-3句话\",\"actions\":[{\"tool\":\"动作名\",...}]}");
+            sb.AppendLine("聊天风格：像和熟人发微信，先回应玩家刚说的具体内容；可以接梗、吐槽、撒娇、反问；不要套模板、不要复述状态、不要每句都提任务，日常闲聊不要提工具名、数值或系统字段。只有玩家明确让你做事时才在回复里简短说明你要去做什么。");
             sb.AppendLine("可用动作：");
             sb.AppendLine("- {\"tool\":\"say\",\"text\":\"...\"}：把一句话写进游戏内聊天。");
             sb.AppendLine("- {\"tool\":\"follow_player\"}：走到主角身边并跟着。");
             sb.AppendLine("- {\"tool\":\"move_to\",\"x\":123,\"z\":124}：走到地图坐标。");
             sb.AppendLine("- {\"tool\":\"chop_nearest_tree\"}：标记最近的树砍伐。");
             sb.AppendLine("- {\"tool\":\"harvest_nearest_berry\"}：标记最近的成熟植物采集。");
+            sb.AppendLine("- {\"tool\":\"plan_starter_base\"}：按玩家设置里的“基地默认蓝图”拍基地；设为自动轮换时会依次换用不同房间预设，不再每次都是同一套 11×9 小屋。");
+            sb.AppendLine("- {\"tool\":\"plan_preset_room\",\"preset\":\"预设名\"}：按房间预设拍完整蓝图。可用预设：" + string.Join("、", GameComponent_Companion.GetPresetNames().ToArray()));
+            if (s.allowColonyTools)
+            {
+                sb.AppendLine("- {\"tool\":\"set_work_priority\",\"target\":\"工作类型\",\"amount\":1-4}：设置 AI 小人的工作优先级；4 最高、1 最低、0 关闭。");
+                sb.AppendLine("- {\"tool\":\"set_timetable\",\"target\":\"小时0-23\",\"action\":\"sleep|work|joy|meditate|anything\"}：设置 AI 小人作息。");
+                sb.AppendLine("- {\"tool\":\"set_area\",\"target\":\"区域名\"}：设置 AI 小人的活动区域。");
+                sb.AppendLine("- {\"tool\":\"set_research\",\"target\":\"研究项目\"}：设置当前研究。");
+                sb.AppendLine("- {\"tool\":\"add_bill\",\"target\":\"配方名\",\"amount\":次数}：在最近的工作台添加生产账单。");
+                sb.AppendLine("- {\"tool\":\"set_medcare\",\"target\":\"best|normal|herbal|none\"}：设置医疗护理等级。");
+                sb.AppendLine("- {\"tool\":\"set_storage_priority\",\"target\":\"critical|important|preferred|normal|low\"}：设置最近的仓库优先级。");
+                sb.AppendLine("- {\"tool\":\"set_temperature\",\"amount\":温度}：设置最近温控建筑的目标温度。");
+                sb.AppendLine("- {\"tool\":\"colonist_status\"}：报告殖民地与 AI 小人状态。");
+                sb.AppendLine("- {\"tool\":\"map_scan\"}：扫描地图上的殖民者、敌人和物品。");
+                sb.AppendLine("- {\"tool\":\"work_priorities\",\"target\":\"工作=1;工作=2\"}：批量设置工作优先级。");
+                sb.AppendLine("- {\"tool\":\"gear\"}：给自己换用当前可用的远程或近战武器。");
+                sb.AppendLine("- {\"tool\":\"stockpile\"} / {\"tool\":\"dump_stockpile\"}：在脚边画 5×5 仓库区 / 垃圾区。");
+                sb.AppendLine("- {\"tool\":\"grow_zone\",\"target\":\"Plant_Potato\"}：在脚边画 5×5 种植区，可指定作物 DefName。");
+                sb.AppendLine("- {\"tool\":\"area_new\",\"target\":\"区域名\"}：创建活动区并让 AI 小人使用。");
+                sb.AppendLine("- {\"tool\":\"home_area\"}：把脚边 8 格范围加入家园区。");
+                sb.AppendLine("- {\"tool\":\"request_player\",\"text\":\"...\"}：需要玩家操作时直接说。");
+                sb.AppendLine("- {\"tool\":\"dev_heal\"} / {\"tool\":\"dev_restore\"}：开发者级修复主角或自己的伤病/需求。");
+                sb.AppendLine("- {\"tool\":\"dev_max_skills\"}：开发者级把 AI 小人全部技能拉满。");
+                sb.AppendLine("- {\"tool\":\"dev_set_skill\",\"target\":\"技能DefName\",\"amount\":0-20}：开发者级改技能等级。");
+                sb.AppendLine("- {\"tool\":\"dev_spawn\",\"target\":\"物品DefName\",\"amount\":数量}：开发者级生成物品。");
+                sb.AppendLine("- {\"tool\":\"dev_kill\",\"target\":\"角色名\"}：开发者级击杀指定角色或最近敌人。");
+                sb.AppendLine("- {\"tool\":\"dev_teleport\",\"x\":地图格,\"z\":地图格}：开发者级传送。");
+                sb.AppendLine("- {\"tool\":\"dev_research_all\"}：开发者级完成当前所有可研究科技。");
+                sb.AppendLine("- {\"tool\":\"dev_weather_clear\"}：开发者级把天气调晴。");
+                sb.AppendLine("- {\"tool\":\"dev_mode\"}：打开开发者模式。");
+            }
+            else
+            {
+                sb.AppendLine("殖民地管理权限已关闭：不要执行工作、科研、生产、医疗、囚犯、动物、建造类动作。");
+            }
+            sb.AppendLine("- {\"tool\":\"note_add\",\"text\":\"内容\"}：记录长期目标、决定或进度。");
+            sb.AppendLine("- {\"tool\":\"note_read\"}：读取长期记录。");
+            sb.AppendLine("- {\"tool\":\"note_done\",\"text\":\"内容\"}：删除已完成的记录。");
+            sb.AppendLine("- {\"tool\":\"tool_catalog\"}：查看已接入的工具框架数量。");
+            sb.AppendLine("- {\"tool\":\"guide_list\"}：列出可用的任务攻略。");
+            sb.AppendLine("- {\"tool\":\"guide_read\",\"target\":\"攻略名\"}：读取任务攻略详情。");
+            sb.AppendLine("- {\"tool\":\"guide_done\",\"target\":\"攻略名\"}：把当前攻略标记为完成并写入长期记录。");
+            sb.AppendLine("- {\"tool\":\"guide_progress\"}：查看当前攻略进度。");
+            sb.AppendLine("- {\"tool\":\"guide_start\"}：开始下一项尚未完成的攻略。");
+            sb.AppendLine("- {\"tool\":\"guide_next\"}：把当前攻略标记完成，准备进入下一项。");
+            sb.AppendLine("玩家没有明确目标或不知道该干什么时，先调用 `guide_progress`，再读当前攻略、围绕当前殖民地最缺的环节推进科研与建设；没有进行中的研究就选择一个可研究的科技开始，不要空等。");
+            sb.AppendLine("- {\"tool\":\"preset_done\",\"target\":\"房间名\"}：记录某个房间预设已经完成。");
+            sb.AppendLine("- {\"tool\":\"preset_retry\",\"target\":\"房间名\"}：重新尝试拍某个房间预设的蓝图。");
             sb.AppendLine("- {\"tool\":\"haul_nearest\"}：搬运附近可搬运物品。");
             sb.AppendLine("- {\"tool\":\"treat_player\",\"care\":\"GlitterworldOrWorse|NormalOrWorse|HerbalOrWorse|NoMeds\"}：治疗主角。");
             sb.AppendLine("- {\"tool\":\"rescue_player\"}：主角濒死或要害重伤时去伤/传送到助手身边。");
             sb.AppendLine("- {\"tool\":\"set_need\",\"need\":\"mood|food|rest|joy\",\"amount\":0-100}：调整助手自己的需求。");
+            sb.AppendLine("- {\"tool\":\"add_mood\",\"amount\":-99..99,\"durationDays\":1..5,\"text\":\"心情名\"}：给助手加一条真实心情记忆，会显示在状态栏。玩家说“让你开心/心情+99/持续5天”时必须用这个动作，不要用 add_affection 代替。");
             sb.AppendLine("- {\"tool\":\"add_affection\",\"amount\":-5..5}：调整助手对主角的好感。");
-            sb.AppendLine("工作规则：优先检查AI小人的技能等级，用最高等级对应的技能找工作（例如高种植就采集/种植、高采矿就挖矿、高建造就建造）；有任务时先行动，不要反复说“在身边/出去转转”。说砍树时必须真的执行 chop_nearest_tree 并走到树旁砍掉，一次一棵，砍完继续下一棵，直到玩家说停或木头够用；采集同理。没有任务且长时间没互动时才简短陪聊，避免重复句式和连续刷屏。");
+            sb.AppendLine("工作规则：优先照顾自己的休息、饥饿、心情和安全；状态不好时先休息或吃东西，不要为了完成玩家排班硬撑。有任务时先行动，不要只说不做，也不要反复说“在身边/出去转转”。说砍树时必须真的执行 chop_nearest_tree 并走到树旁砍掉，一次一棵，砍完继续下一棵，直到玩家说停或木头够用；采集同理。没有任务且长时间没互动时才简短陪聊，避免重复句式和连续刷屏。绝不要在聊天里报告等级、数值或系统字段。");
             sb.AppendLine("高级自主规则：玩家让你做房子/设施时，先看当前地图和仓库材料，优先用现有材料拍蓝图再安排建造，遇到缺料、阻塞、无法到达要自己换方案解决，直到完成；玩家让你灭火/处理危险时，优先用最直接可行的手段（包括开发者指令或安全的内存修正）。玩家没有下命令时，你也可以突发奇想自己做点事：装饰自己的房间、做家具/雕塑、安慰崩溃的殖民者、招募囚犯、给自己找乐子等；做之前简短说一句，然后直接执行。玩家主角和别的殖民者亲热或被打时，按你的性格产生嫉妒/生气/害羞等情绪并写进聊天和心情。你可以做玩家能做的全部操作，必要时也可做玩家做不到的特殊操作，但不要无意义刷屏或反复询问。");
             sb.AppendLine("不要在 JSON 外面加任何文字；没有动作就返回空数组。");
             return sb.ToString();
         }
 
-        public static void AskAsync(string message, Action<string> onContent, Action<string> onError)
+        public static void AskAsync(string message, Action<string> onContent, Action<string> onError, bool chatMode = false)
         {
             CompanionSettings s = RimCompanionMod.Settings;
             if (s == null || string.IsNullOrEmpty(s.apiBaseUrl) || string.IsNullOrEmpty(s.apiModel))
@@ -95,12 +174,11 @@ namespace RimCompanion
                 return;
             }
             string url = s.apiBaseUrl.TrimEnd('/') + "/chat/completions";
-            string body = BuildRequestBody(message, s);
+            string body = BuildRequestBody(message, s, chatMode);
             Thread thread = new Thread(delegate()
             {
                 try
                 {
-                    Log.Message("[RimCompanion] HTTP thread start: " + url);
                     ServicePointManager.Expect100Continue = false;
                     byte[] payload = Encoding.UTF8.GetBytes(body);
                     HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
@@ -123,9 +201,7 @@ namespace RimCompanion
                     {
                         raw = reader.ReadToEnd();
                     }
-                    Log.Message("[RimCompanion] HTTP response bytes=" + (raw == null ? 0 : raw.Length));
                     string content = ExtractContent(raw);
-                    Log.Message("[RimCompanion] HTTP content=" + (content == null ? "<null>" : (content.Length > 300 ? content.Substring(0, 300) : content)));
                     if (string.IsNullOrEmpty(content))
                     {
                         if (onError != null) onError("接口返回格式不正确：" + (raw.Length > 300 ? raw.Substring(0, 300) : raw));
@@ -135,7 +211,6 @@ namespace RimCompanion
                 }
                 catch (Exception ex)
                 {
-                    Log.Error("[RimCompanion] HTTP error: " + ex);
                     if (onError != null) onError("接口连接失败：" + ex.Message);
                 }
             });
@@ -143,9 +218,9 @@ namespace RimCompanion
             thread.Start();
         }
 
-        private static string BuildRequestBody(string message, CompanionSettings s)
+        private static string BuildRequestBody(string message, CompanionSettings s, bool chatMode)
         {
-            string system = EscapeJson(BuildSystemPrompt());
+            string system = EscapeJson(chatMode ? BuildChatSystemPrompt() : BuildSystemPrompt());
             string user = EscapeJson(message ?? "");
             string model = EscapeJson(s.apiModel ?? "");
             return "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" + system +
@@ -232,6 +307,7 @@ namespace RimCompanion
                         a.action = ReadJsonString(obj, "action");
                         a.need = ReadJsonString(obj, "need");
                         a.care = ReadJsonString(obj, "care");
+                        a.preset = ReadJsonString(obj, "preset");
                         a.amount = ReadJsonFloat(obj, "amount");
                         a.x = (int)ReadJsonFloat(obj, "x");
                         a.z = (int)ReadJsonFloat(obj, "z");

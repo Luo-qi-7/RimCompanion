@@ -2,9 +2,8 @@
 <Defs>
   <ThoughtDef>
     <defName>RimCompanion_NearProtagonist</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -17,9 +16,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistHappy</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -32,9 +30,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistSad</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -47,9 +44,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistHungry</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -62,9 +58,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistTired</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -77,9 +72,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistInjured</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -92,9 +86,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistDowned</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -107,9 +100,8 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistFar</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
@@ -122,15 +114,61 @@
 
   <ThoughtDef>
     <defName>RimCompanion_ProtagonistDead</defName>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <thoughtClass>RimCompanion.Thought_CompanionSituational</thoughtClass>
     <workerClass>RimCompanion.ThoughtWorker_CompanionNear</workerClass>
-    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
     <showBubble>false</showBubble>
     <stages>
       <li>
         <label>主角离开了</label>
         <description>主角已经不在了，心里空落落的。-20 心情。</description>
         <baseMoodEffect>-20</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ChatMood</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMood</thoughtClass>
+    <durationDays>1</durationDays>
+    <stackLimit>10</stackLimit>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>陪伴者的话</label>
+        <description>被陪伴者的话影响了心情。</description>
+        <baseMoodEffect>0</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_ProtagonistHurtMe</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <durationDays>2</durationDays>
+    <stackLimit>3</stackLimit>
+    <showBubble>true</showBubble>
+    <stages>
+      <li>
+        <label>主角打了我</label>
+        <description>被主角亲手伤到，心里又疼又委屈。-8 心情。</description>
+        <baseMoodEffect>-8</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_SocialOpinion</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionOpinion</thoughtClass>
+    <durationDays>360</durationDays>
+    <stackLimit>1</stackLimit>
+    <stackLimitForSameOtherPawn>1</stackLimitForSameOtherPawn>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>对主角的好感</label>
+        <description>和主角相处带来的好感。</description>
+        <baseMoodEffect>0</baseMoodEffect>
+        <baseOpinionOffset>0</baseOpinionOffset>
       </li>
     </stages>
   </ThoughtDef>

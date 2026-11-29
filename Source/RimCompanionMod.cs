@@ -22,6 +22,30 @@ namespace RimCompanion
             return "陪伴";
         }
 
+        public static bool IsChatWindowOpen()
+        {
+            if (Find.WindowStack == null) return false;
+            return Find.WindowStack.Windows.Any(w => w is Window_CompanionChat);
+        }
+
+        public static void ToggleChatWindow(bool closeMainTab = false)
+        {
+            if (Find.WindowStack == null) return;
+            bool found = false;
+            foreach (Window window in new List<Window>(Find.WindowStack.Windows))
+            {
+                if (window is Window_CompanionChat)
+                {
+                    window.Close(true);
+                    found = true;
+                }
+            }
+            if (found) return;
+            Find.WindowStack.Add(new Window_CompanionChat());
+            if (closeMainTab && Find.MainTabsRoot != null)
+                Find.MainTabsRoot.EscapeCurrentTab(false);
+        }
+
         public override void DoSettingsWindowContents(Rect inRect)
         {
             DrawSettingsContents(inRect);
@@ -36,7 +60,7 @@ namespace RimCompanion
                 SettingsTab = 1;
 
             Rect scrollRect = new Rect(0f, 38f, inRect.width, inRect.height - 38f);
-            Rect view = new Rect(0f, 0f, inRect.width - 22f, SettingsTab == 0 ? 620f : 760f);
+            Rect view = new Rect(0f, 0f, inRect.width - 22f, SettingsTab == 0 ? 900f : 820f);
             Widgets.BeginScrollView(scrollRect, ref SettingsScroll, view);
             float y = 0f;
             if (SettingsTab == 0) DrawBasicTab(view, ref y);
@@ -51,9 +75,26 @@ namespace RimCompanion
             Widgets.Label(new Rect(0f, y, view.width, 24f), "第一次用，只看这一页就够了；接口和人格在右边「接口与人格」页。");
             y += 34f;
 
+            bool chatOpen = IsChatWindowOpen();
+            if (Widgets.ButtonText(new Rect(0f, y, 260f, 32f), chatOpen ? "隐藏陪伴聊天对话框" : "打开陪伴聊天对话框"))
+                ToggleChatWindow();
+            Widgets.Label(new Rect(270f, y + 6f, 360f, 22f), "也可以按 F8 随时打开或隐藏。");
+            y += 42f;
+
+            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+            bool companionLocked = comp != null && comp.bindingLocked && comp.GetCompanion() != null;
+
             Widgets.Label(new Rect(0f, y, view.width, 24f), "AI控制的殖民者（从已有殖民者中点选）");
             y += 28f;
-            y = DrawPawnChoice(view, y, true);
+            if (companionLocked)
+            {
+                Widgets.Label(new Rect(0f, y, view.width, 24f), "已绑定：" + (Settings.companionPawnName ?? "") + "（AI 小人绑定后不可更换）");
+                y += 40f;
+            }
+            else
+            {
+                y = DrawPawnChoice(view, y, true);
+            }
 
             Widgets.Label(new Rect(0f, y, view.width, 24f), "主角殖民者（从已有殖民者中点选）");
             y += 28f;
@@ -74,6 +115,37 @@ namespace RimCompanion
             y += 40f;
 
             Widgets.CheckboxLabeled(new Rect(0f, y, view.width, 26f), "自动陪伴（让她自己找事做、主动说话）", ref Settings.autoMode);
+            y += 34f;
+            Widgets.CheckboxLabeled(new Rect(0f, y, view.width, 26f), "允许AI管理殖民地（工作/科研/生产）", ref Settings.allowColonyTools);
+            y += 32f;
+            Widgets.Label(new Rect(0f, y, view.width, 24f), "决策间隔：" + Settings.decisionIntervalSeconds + " 秒");
+            y += 26f;
+            float decisionInterval = Settings.decisionIntervalSeconds;
+            decisionInterval = Widgets.HorizontalSlider(new Rect(0f, y, view.width, 24f), decisionInterval, 10f, 300f, true, null, "10秒", "300秒");
+            Settings.decisionIntervalSeconds = Mathf.RoundToInt(decisionInterval);
+            y += 32f;
+            Widgets.CheckboxLabeled(new Rect(0f, y, view.width, 26f), "思考时暂停当前动作（避免边想边乱跑）", ref Settings.pauseWhenThinking);
+            y += 32f;
+            Widgets.CheckboxLabeled(new Rect(0f, y, view.width, 26f), "允许奇思妙想（偶尔自己冒小念头、小剧场）", ref Settings.enableWhims);
+            y += 32f;
+            Widgets.Label(new Rect(0f, y, view.width, 24f), "奇思妙想频率");
+            y += 28f;
+            string[] whimLabels = new string[] { "少", "正常", "多" };
+            for (int i = 0; i < whimLabels.Length; i++)
+            {
+                string label = whimLabels[i] + (Settings.whimFrequency == i ? "  ✓" : "");
+                if (Widgets.ButtonText(new Rect(i * 100f, y, 90f, 28f), label))
+                    Settings.whimFrequency = i;
+            }
+            y += 38f;
+
+            string currentBasePreset = string.IsNullOrEmpty(Settings.basePresetName) ? "自动轮换" : Settings.basePresetName;
+            Widgets.Label(new Rect(0f, y, view.width, 24f), "基地默认蓝图（点按钮选一套，自动轮换会按顺序换着用）");
+            y += 28f;
+            if (Widgets.ButtonText(new Rect(0f, y, 300f, 30f), currentBasePreset + "  ▾"))
+            {
+                OpenBasePresetPicker();
+            }
             y += 38f;
 
             Widgets.Label(new Rect(0f, y, view.width, 24f), "AI 头顶标记文字（默认「伴」）");
@@ -85,10 +157,36 @@ namespace RimCompanion
             Settings.aiMarkerColor = Widgets.TextField(new Rect(0f, y, 160f, 30f), Settings.aiMarkerColor ?? "");
             y += 42f;
 
-            if (Widgets.ButtonText(new Rect(0f, y, 180f, 32f), "立即绑定这两个小人"))
+            if (Widgets.ButtonText(new Rect(0f, y, 180f, 32f), companionLocked ? "已绑定（不可更换）" : "立即绑定这两个小人"))
             {
-                GameComponent_Companion.ApplyBindings(Settings.companionPawnName, Settings.protagonistPawnName);
-                Messages.Message("陪伴：已尝试绑定 " + Settings.companionPawnName + " 和 " + Settings.protagonistPawnName, MessageTypeDefOf.TaskCompletion, false);
+                if (companionLocked)
+                {
+                    Messages.Message("AI 小人已经绑定，不能更换。", MessageTypeDefOf.RejectInput, false);
+                }
+                else if (string.IsNullOrEmpty(Settings.companionPawnName) || string.IsNullOrEmpty(Settings.protagonistPawnName))
+                {
+                    Messages.Message("请先选择 AI 小人和主角小人。", MessageTypeDefOf.RejectInput, false);
+                }
+                else if (Settings.companionPawnName == Settings.protagonistPawnName)
+                {
+                    Messages.Message("AI 小人和主角不能是同一个殖民者。", MessageTypeDefOf.RejectInput, false);
+                }
+                else
+                {
+                    string companionName = Settings.companionPawnName;
+                    string protagonistName = Settings.protagonistPawnName;
+                    Find.WindowStack.Add(new Dialog_MessageBox(
+                        "确定要绑定吗？\n\nAI 小人绑定后不可更换；绑定会清除该 AI 小人之前的全部关系（包括情人、朋友和家人）。",
+                        "确认绑定",
+                        delegate
+                        {
+                            GameComponent_Companion.ApplyBindings(companionName, protagonistName);
+                            Messages.Message("陪伴：已绑定 " + companionName + " 和 " + protagonistName, MessageTypeDefOf.TaskCompletion, false);
+                        },
+                        "取消",
+                        null,
+                        "确认陪伴绑定"));
+                }
             }
             y += 44f;
 
@@ -97,6 +195,24 @@ namespace RimCompanion
                     ? "聊天显示：已检测到 RimTalk，气泡由 RimTalk 提供" + (ChatBridge.HasTts ? "；TTS 已接入" : "；未检测到 RimTalk TTS")
                     : "聊天显示：未检测到 RimTalk，使用陪伴自带气泡");
             y += 32f;
+        }
+
+        private static void OpenBasePresetPicker()
+        {
+            List<FloatMenuOption> options = new List<FloatMenuOption>();
+            options.Add(new FloatMenuOption("自动轮换（按顺序换着用）", delegate
+            {
+                Settings.basePresetName = "自动轮换";
+            }));
+            foreach (string presetName in GameComponent_Companion.GetBasePresetNames())
+            {
+                string captured = presetName;
+                options.Add(new FloatMenuOption(captured, delegate
+                {
+                    Settings.basePresetName = captured;
+                }));
+            }
+            Find.WindowStack.Add(new FloatMenu(options));
         }
 
         private static void DrawApiTab(Rect view, ref float y)
@@ -154,7 +270,6 @@ namespace RimCompanion
                 {
                     if (forCompanion) Settings.companionPawnName = name;
                     else Settings.protagonistPawnName = name;
-                    GameComponent_Companion.ApplyBindings(Settings.companionPawnName, Settings.protagonistPawnName);
                 }
                 x += w + 6f;
                 if (x + w > view.width)

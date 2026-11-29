@@ -14,9 +14,14 @@ namespace RimCompanion
         private const string InputControlName = "RimCompanionChatInput";
         private string input = "";
         private Vector2 scroll = Vector2.zero;
+        private bool inputFocused;
+        private bool keepInputFocus = true;
+        private bool scrollToBottom = true;
+        private int lastChatCount = -1;
         private bool waiting;
         private string pendingReply;
         private BrainAction[] pendingActions;
+        private bool pendingSkipActions;
         private string pendingError;
         private readonly object gate = new object();
 
@@ -29,7 +34,7 @@ namespace RimCompanion
             closeOnAccept = false;
             absorbInputAroundWindow = false;
             preventCameraMotion = false;
-            focusWhenOpened = false;
+            focusWhenOpened = true;
             resizeable = true;
             draggable = true;
             onlyOneOfTypeAllowed = true;
@@ -42,33 +47,78 @@ namespace RimCompanion
 
         public override void DoWindowContents(Rect inRect)
         {
-            Widgets.DrawBoxSolid(inRect, new Color(0.04f, 0.06f, 0.08f, 0.58f));
-            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
-
-            Widgets.Label(new Rect(8f, 4f, inRect.width - 16f, 24f), "陪伴聊天");
-            Rect chatRect = new Rect(8f, 30f, inRect.width - 16f, inRect.height - 78f);
-            DrawChat(chatRect, comp);
-
-            float y = inRect.height - 38f;
-            GUI.SetNextControlName(InputControlName);
-            input = Widgets.TextField(new Rect(8f, y, inRect.width - 110f, 30f), input ?? "");
-            if (Widgets.ButtonText(new Rect(inRect.width - 96f, y, 88f, 30f), waiting ? "等待..." : "发送") && !waiting)
+            GameFont oldFont = Text.Font;
+            Text.Font = GameFont.Small;
+            try
             {
-                SendChat(input);
-                input = "";
-                ClearInputFocus();
+                HandleChatEnterKey();
+                Widgets.DrawBoxSolid(inRect, new Color(0.04f, 0.06f, 0.08f, 0.58f));
+                GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+
+                Widgets.Label(new Rect(8f, 4f, inRect.width - 150f, 24f), "陪伴聊天");
+                if (Widgets.ButtonText(new Rect(inRect.width - 150f, 2f, 76f, 22f), "释放输入"))
+                    ReleaseInputFocus();
+                if (Widgets.ButtonText(new Rect(inRect.width - 62f, 2f, 52f, 22f), "隐藏"))
+                {
+                    Close(true);
+                    return;
+                }
+                Rect chatRect = new Rect(8f, 30f, inRect.width - 16f, inRect.height - 78f);
+                DrawChat(chatRect, comp);
+
+                float y = inRect.height - 38f;
+                GUI.SetNextControlName(InputControlName);
+                input = Widgets.TextField(new Rect(8f, y, inRect.width - 110f, 30f), input ?? "");
+                inputFocused = GUI.GetNameOfFocusedControl() == InputControlName;
+                if (Widgets.ButtonText(new Rect(inRect.width - 96f, y, 88f, 30f), waiting ? "等待..." : "发送") && !waiting)
+                {
+                    SendChat(input);
+                    input = "";
+                    keepInputFocus = true;
+                    scrollToBottom = true;
+                }
+                ApplyInputFocusIfNeeded();
             }
-            if (Event.current.type == EventType.KeyDown && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter) && !waiting)
+            finally
             {
-                SendChat(input);
-                input = "";
-                ClearInputFocus();
-                Event.current.Use();
+                Text.Font = oldFont;
             }
         }
 
-        private void ClearInputFocus()
+        private void HandleChatEnterKey()
         {
+            Event e = Event.current;
+            if (e == null || e.type != EventType.KeyDown) return;
+            if (e.keyCode == KeyCode.Escape)
+            {
+                ReleaseInputFocus();
+                e.Use();
+                return;
+            }
+            if (waiting) return;
+            bool enter = e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter || e.character == '\n' || e.character == '\r';
+            if (!enter) return;
+            if (!inputFocused && GUI.GetNameOfFocusedControl() != InputControlName) return;
+            if (string.IsNullOrEmpty(input) || input.Trim().Length == 0) return;
+            string text = input;
+            input = "";
+            SendChat(text);
+            keepInputFocus = true;
+            scrollToBottom = true;
+            e.Use();
+        }
+
+        private void ApplyInputFocusIfNeeded()
+        {
+            if (!keepInputFocus) return;
+            keepInputFocus = false;
+            GUI.FocusControl(InputControlName);
+        }
+
+        private void ReleaseInputFocus()
+        {
+            keepInputFocus = false;
+            inputFocused = false;
             GUI.FocusControl(null);
             GUIUtility.keyboardControl = 0;
         }
@@ -78,6 +128,12 @@ namespace RimCompanion
             Rect inner = rect.ContractedBy(4f);
             float width = inner.width - 18f;
             string aiPrefix = (RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + "：";
+            int chatCount = comp == null || comp.chatLines == null ? 0 : comp.chatLines.Count;
+            if (chatCount != lastChatCount)
+            {
+                lastChatCount = chatCount;
+                scrollToBottom = true;
+            }
             float contentHeight = 0f;
             if (comp != null && comp.chatLines != null)
             {
@@ -85,6 +141,11 @@ namespace RimCompanion
                     contentHeight += Text.CalcHeight(line, width) + 6f;
             }
             Rect view = new Rect(0f, 0f, width, Mathf.Max(contentHeight, inner.height));
+            if (scrollToBottom)
+            {
+                scroll.y = Mathf.Max(0f, view.height - inner.height);
+                scrollToBottom = false;
+            }
             Widgets.BeginScrollView(inner, ref scroll, view);
             float yy = 0f;
             if (comp != null && comp.chatLines != null)
@@ -108,12 +169,13 @@ namespace RimCompanion
                 {
                     if (comp != null)
                     {
-                        if (pendingActions != null && pendingActions.Length > 0)
+                        if (!pendingSkipActions && pendingActions != null && pendingActions.Length > 0)
                         {
                             Log.Message("[RimCompanion] chat executing " + pendingActions.Length + " action(s)");
                             comp.ExecuteBrainActions(pendingActions);
-                            pendingActions = null;
                         }
+                        pendingActions = null;
+                        pendingSkipActions = false;
                         comp.AddChat((RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + "：" + pendingReply);
                         comp.ShowBubble(comp.GetCompanion(), pendingReply);
                     }
@@ -133,17 +195,16 @@ namespace RimCompanion
         {
             if (string.IsNullOrEmpty(text) || text.Trim().Length == 0) return;
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
-            if (comp != null)
+            if (comp == null) return;
+            if (comp.GetCompanion() == null || comp.GetProtagonist() == null)
             {
-                if (comp.GetCompanion() == null || comp.GetProtagonist() == null)
-                {
-                    comp.SetBindings(RimCompanionMod.Settings.companionPawnName, RimCompanionMod.Settings.protagonistPawnName);
-                }
-                comp.AddChat("你：" + text);
-                comp.ExecuteDirectCommand(text);
+                comp.AddChat("系统：请先在设置页选择 AI 小人和主角，再点「立即绑定」。");
+                return;
             }
+            comp.AddChat("你：" + text);
+            bool directHandled = comp.ExecuteDirectCommand(text);
             waiting = true;
-            CompanionBrain.AskAsync(text, delegate(string content)
+            CompanionBrain.AskChatAsync(text, delegate(string content)
             {
                 BrainReply reply = CompanionBrain.ParseReply(content);
                 lock (gate)
@@ -152,11 +213,13 @@ namespace RimCompanion
                     {
                         pendingReply = reply.reply;
                         pendingActions = reply.actions;
+                        pendingSkipActions = directHandled;
                     }
                     else
                     {
                         pendingReply = string.IsNullOrEmpty(content) ? "(没有回复)" : content.Trim();
                         pendingActions = null;
+                        pendingSkipActions = false;
                     }
                 }
             }, delegate(string error)

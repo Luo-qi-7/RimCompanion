@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using HarmonyLib;
 using RimWorld;
@@ -12,7 +13,7 @@ using Verse.AI;
 
 namespace RimCompanion
 {
-    public class GameComponent_Companion : GameComponent
+    public partial class GameComponent_Companion : GameComponent
     {
         public static bool AllowAIDraft = false;
 
@@ -26,7 +27,6 @@ namespace RimCompanion
         public List<string> chatLines = new List<string>();
         public string lastBubbleText = "";
         public int lastBubbleTick = -99999;
-        private bool boundOnce;
         private bool pollInFlight;
         private readonly object pollLock = new object();
         private string polledReply = "";
@@ -44,6 +44,14 @@ namespace RimCompanion
         private int nextAffectionTick;
         private bool autoTraceLogged;
         private int lastAutoRescueTick;
+        public List<string> whimHistory = new List<string>();
+        public string activeGuide = "";
+        public List<string> completedGuides = new List<string>();
+        private bool whimBusy;
+        private int nextWhimTick;
+        private string whimError;
+        private Pawn cachedCompanion;
+        private Pawn cachedProtagonist;
 
         public GameComponent_Companion() : base()
         {
@@ -64,30 +72,65 @@ namespace RimCompanion
             Scribe_Collections.Look(ref affectionValues, "affectionValues", LookMode.Value);
             Scribe_Collections.Look(ref memories, "memories", LookMode.Value);
             Scribe_Collections.Look(ref chatLines, "chatLines", LookMode.Value);
+            Scribe_Collections.Look(ref whimHistory, "whimHistory", LookMode.Value);
+            Scribe_Values.Look(ref activeGuide, "activeGuide", "");
+            Scribe_Collections.Look(ref completedGuides, "completedGuides", LookMode.Value);
             if (aiPawnIds == null) aiPawnIds = new List<int>();
+            if (completedGuides == null) completedGuides = new List<string>();
             if (affectionIds == null) affectionIds = new List<int>();
             if (affectionValues == null) affectionValues = new List<float>();
             if (memories == null) memories = new List<string>();
             if (chatLines == null) chatLines = new List<string>();
+            if (whimHistory == null) whimHistory = new List<string>();
         }
 
         public override void FinalizeInit()
         {
             base.FinalizeInit();
+            followProtagonistId = -1;
+            followUntilTick = 0;
+            SanitizeChatLines();
             Log.Message("[RimCompanion] ChatBridge: RimTalk=" + ChatBridge.HasRimTalk + " TTS=" + ChatBridge.HasTts);
-            if (!boundOnce)
+        }
+
+        private void SanitizeChatLines()
+        {
+            if (chatLines == null) return;
+            List<string> cleaned = new List<string>();
+            string lastSpeaker = "";
+            foreach (string line in chatLines)
             {
-                boundOnce = true;
-                if (RimCompanionMod.Settings != null)
-                {
-                    SetBindings(RimCompanionMod.Settings.companionPawnName, RimCompanionMod.Settings.protagonistPawnName);
-                }
+                if (string.IsNullOrEmpty(line)) continue;
+                int colon = line.IndexOf('：');
+                string speaker = colon > 0 ? line.Substring(0, colon) : "";
+                bool consecutiveAi = !string.IsNullOrEmpty(speaker) && speaker == lastSpeaker && speaker != "你" && speaker != "系统";
+                bool duplicate = cleaned.Count > 0 && SimilarChatLine(cleaned[cleaned.Count - 1], line);
+                if (consecutiveAi || duplicate) continue;
+                cleaned.Add(line);
+                lastSpeaker = speaker;
             }
+            while (cleaned.Count > 80) cleaned.RemoveAt(0);
+            chatLines = cleaned;
+        }
+
+        private static bool SimilarChatLine(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            string x = a.Replace(" ", "").Replace("，", "").Replace("。", "").Replace("！", "").Replace("？", "");
+            string y = b.Replace(" ", "").Replace("，", "").Replace("。", "").Replace("！", "").Replace("？", "");
+            if (x == y) return true;
+            if (x.Length >= 10 && y.Length >= 10 && (x.Contains(y) || y.Contains(x))) return true;
+            return false;
         }
 
         public override void GameComponentOnGUI()
         {
             base.GameComponentOnGUI();
+            if (Event.current != null && Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.F8)
+            {
+                RimCompanionMod.ToggleChatWindow();
+                Event.current.Use();
+            }
             if (Current.Game == null || Find.CurrentMap == null) return;
             // MapComponent_Companion normally draws this overlay. Some RimWorld
             // versions do not auto-instantiate MapComponents, so fall back here.
@@ -95,22 +138,31 @@ namespace RimCompanion
             Pawn companion = GetCompanion();
             if (companion == null || !companion.Spawned || companion.Map != Find.CurrentMap) return;
 
-            if (IsAIControlled(companion))
+            GameFont oldFont = Text.Font;
+            Text.Font = GameFont.Small;
+            try
             {
-                CompanionOverlay.DrawBadge(companion);
-                CompanionOverlay.DrawWorkingName(companion);
+                if (IsAIControlled(companion))
+                {
+                    CompanionOverlay.DrawBadge(companion);
+                    CompanionOverlay.DrawWorkingName(companion);
+                }
+                if (!ChatBridge.HasRimTalk && !string.IsNullOrEmpty(lastBubbleText)
+                    && Find.TickManager != null && Find.TickManager.TicksGame - lastBubbleTick <= 600)
+                {
+                    Vector2 bp = GenMapUI.LabelDrawPosFor(companion, -1.55f);
+                    float width = 260f;
+                    float height = Text.CalcHeight(lastBubbleText, width - 16f) + 14f;
+                    Rect rect = new Rect(bp.x - width / 2f, bp.y - height, width, height);
+                    GUI.color = new Color(0.08f, 0.13f, 0.2f, 0.9f);
+                    GUI.DrawTexture(rect, BaseContent.WhiteTex);
+                    GUI.color = Color.white;
+                    Widgets.Label(rect.ContractedBy(8f), lastBubbleText);
+                }
             }
-            if (!ChatBridge.HasRimTalk && !string.IsNullOrEmpty(lastBubbleText)
-                && Find.TickManager != null && Find.TickManager.TicksGame - lastBubbleTick <= 600)
+            finally
             {
-                Vector2 bp = GenMapUI.LabelDrawPosFor(companion, -1.55f);
-                float width = 260f;
-                float height = Text.CalcHeight(lastBubbleText, width - 16f) + 14f;
-                Rect rect = new Rect(bp.x - width / 2f, bp.y - height, width, height);
-                GUI.color = new Color(0.08f, 0.13f, 0.2f, 0.9f);
-                GUI.DrawTexture(rect, BaseContent.WhiteTex);
-                GUI.color = Color.white;
-                Widgets.Label(rect.ContractedBy(8f), lastBubbleText);
+                Text.Font = oldFont;
             }
         }
 
@@ -118,12 +170,39 @@ namespace RimCompanion
         {
             base.GameComponentTick();
             int tick = Find.TickManager.TicksGame;
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-rimcompanion-selftest") >= 0)
+                RunDlcSelfTest();
+
+            if (tick % 30 == 0)
+            {
+                Pawn companion = GetCompanion();
+                if (companion != null && IsAIControlled(companion) && companion.mindState != null)
+                {
+                    companion.mindState.canFleeIndividual = false;
+                    if (companion.mindState.mentalStateHandler != null)
+                    {
+                        companion.mindState.mentalStateHandler.neverFleeIndividual = true;
+                        if (companion.InMentalState && companion.MentalStateDef != null &&
+                            (companion.MentalStateDef.defName == "PanicFlee" || companion.MentalStateDef.defName == "PanicFleeFire"))
+                        {
+                            try
+                            {
+                                Traverse.Create(companion.mindState.mentalStateHandler).Method("ClearMentalStateDirect").GetValue();
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!autoTraceLogged && RimCompanionMod.Settings != null)
             {
                 autoTraceLogged = true;
                 Log.Message("[RimCompanion] GameComponentTick alive, autoMode=" + RimCompanionMod.Settings.autoMode + ", tick=" + tick);
             }
-            if (tick % 120 == 0 && !pollInFlight)
+            if (tick % 600 == 0 && !pollInFlight)
             {
                 PollServer();
             }
@@ -148,7 +227,7 @@ namespace RimCompanion
                 Pawn leader = FindPawnById(followProtagonistId);
                 if (follower != null && leader != null && follower.Spawned && leader.Spawned && follower.Map == leader.Map)
                 {
-                    if (follower.Position.DistanceTo(leader.Position) > 3f)
+                    if (!leader.Downed && !IsPlayerCareJob(follower) && follower.Position.DistanceTo(leader.Position) > 3f)
                     {
                         IntVec3 dest = CellFinder.RandomClosewalkCellNear(leader.Position, leader.Map, 2);
                         if (dest.IsValid) follower.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, dest), JobTag.Misc, false);
@@ -156,6 +235,10 @@ namespace RimCompanion
                 }
             }
             if (tick % 60 == 0) AutoRescueCheck();
+            if (tick % 60 == 0) AutoNeedsCheck();
+            if (tick % 120 == 0) AutoResearchCheck();
+            if (tick % 30 == 0) AutoWhimCheck();
+            if (tick % 60 == 0) AutoMentalStateTalk();
             if (tick % 300 == 0 && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
             {
                 Pawn companion = GetCompanion();
@@ -171,11 +254,16 @@ namespace RimCompanion
                     }
                     lastDangerRating = danger;
                 }
-                if (companion != null && protagonist != null && companion.Map == protagonist.Map &&
-                    companion.Position.DistanceTo(protagonist.Position) <= 8f && tick >= nextAffectionTick)
+                if (companion != null && protagonist != null)
                 {
-                    AddAffection(companion, 0.5f);
-                    nextAffectionTick = tick + 15000;
+                    EnsureOpinionMemory(companion, protagonist,
+                        Mathf.Clamp(80 + Mathf.RoundToInt(GetAffection(companion) * 0.2f), 80, 100),
+                        "对主角的好感");
+                    if (companion.Map == protagonist.Map && companion.Position.DistanceTo(protagonist.Position) <= 8f && tick >= nextAffectionTick)
+                    {
+                        AddAffection(companion, 0.5f);
+                        nextAffectionTick = tick + 15000;
+                    }
                 }
             }
             if (tick % 30 == 0 && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
@@ -191,11 +279,20 @@ namespace RimCompanion
                 if (nextAutoTick == 0) nextAutoTick = tick + 1800;
                 if (!autoBusy && tick >= nextAutoTick)
                 {
-                    int interval = RimCompanionMod.Settings.chattiness <= 0 ? 7200 : (RimCompanionMod.Settings.chattiness >= 2 ? 1800 : 3600);
+                    int interval = Mathf.Clamp(RimCompanionMod.Settings.decisionIntervalSeconds, 10, 300) * 60;
                     nextAutoTick = tick + interval;
                     autoBusy = true;
+                    if (RimCompanionMod.Settings.pauseWhenThinking)
+                    {
+                        Pawn thinking = GetCompanion();
+                        if (thinking != null && thinking.jobs != null && thinking.CurJob != null
+                            && thinking.CurJobDef != JobDefOf.Ingest && thinking.CurJobDef != JobDefOf.LayDown)
+                        {
+                            thinking.jobs.EndCurrentJob(JobCondition.InterruptForced, false);
+                        }
+                    }
                     Log.Message("[RimCompanion] auto brain request start, tick=" + tick + ", next=" + nextAutoTick);
-                    CompanionBrain.AskAsync("先检查当前状态和助手技能。只有存在实际任务（砍树、采集、建造、治疗、救援、搬运等）、发现危险/资源，或距上次对话很久时才回复；否则必须返回空 reply 和空 actions，不要重复问候、不要刷“在身边/出去转转”。如果决定干活，直接给出实际动作并按技能优先级选择工作。", delegate(string content)
+                    CompanionBrain.AskAsync("当前状态已经在上下文里。不要每次调用 colonist_status，也不要重复问候或刷“在身边”；只有需要精确数值时才查状态。不要主动找树砍，也不要为了显得勤快去砍木头；只有玩家明确下达采集/建造/搬运/战斗任务、出现危险或生存必需时才动手。空闲时待在附近休息或偶尔自然闲聊，不要主动跟随玩家；只有玩家明确说“跟着我/跟随我”时才执行 follow_player。如果玩家确实交代了活，直接给出实际动作并执行，不要只回复要去。", delegate(string content)
                     {
                         BrainReply reply = CompanionBrain.ParseReply(content);
                         lock (autoLock)
@@ -221,33 +318,48 @@ namespace RimCompanion
                         autoReply = null;
                         autoActions = null;
                         Pawn companion = GetCompanion();
+                        bool hasRealAction = false;
+                        if (actions != null)
+                        {
+                            foreach (BrainAction action in actions)
+                            {
+                                if (action != null && !string.IsNullOrEmpty(action.tool)
+                                    && action.tool != "say" && action.tool != "no_action")
+                                {
+                                    hasRealAction = true;
+                                    break;
+                                }
+                            }
+                        }
                         if (companion != null)
                         {
                             ExecuteBrainActions(actions);
-                            AddChat(companion.LabelShort + "：" + reply);
-                            ShowBubble(companion, reply);
+                            // 自动大脑只播报真正执行了动作的结果，避免无人操作时反复刷“晒太阳”式闲聊。
+                            if (hasRealAction)
+                            {
+                                AddChat(companion.LabelShort + "：" + reply);
+                                ShowBubble(companion, reply);
+                            }
                         }
                     }
                 }
             }
             if (tick % 300 != 0) return;
-            if (RimCompanionMod.Settings != null)
-            {
-                Pawn boundCompanion = GetCompanion();
-                Pawn boundProtagonist = GetProtagonist();
-                bool nameMismatch =
-                    (boundCompanion == null || boundCompanion.LabelShort != RimCompanionMod.Settings.companionPawnName) ||
-                    (boundProtagonist == null || boundProtagonist.LabelShort != RimCompanionMod.Settings.protagonistPawnName);
-                if (boundCompanionId < 0 || nameMismatch)
-                {
-                    SetBindings(RimCompanionMod.Settings.companionPawnName, RimCompanionMod.Settings.protagonistPawnName);
-                }
-            }
             Pawn pawn = FindPawnById(boundCompanionId);
             if (pawn != null && !aiPawnIds.Contains(pawn.thingIDNumber))
             {
                 aiPawnIds.Add(pawn.thingIDNumber);
             }
+        }
+
+        private static bool HasTendableInjury(Pawn pawn)
+        {
+            if (pawn == null || pawn.health == null || pawn.health.hediffSet == null) return false;
+            foreach (Hediff hediff in pawn.health.hediffSet.hediffs)
+            {
+                if (hediff != null && hediff.TendableNow()) return true;
+            }
+            return false;
         }
 
         private void AutoRescueCheck()
@@ -264,17 +376,40 @@ namespace RimCompanion
             float health = protagonist.health != null && protagonist.health.summaryHealth != null
                 ? protagonist.health.summaryHealth.SummaryHealthPercent : 1f;
             bool critical = health <= 0.30f;
-            if (!downed && !critical) return;
+            bool injured = HasTendableInjury(protagonist);
+            if (!downed && !critical && !injured) return;
+            if (IsPlayerCareJob(companion)) return;
             lastAutoRescueTick = tick;
+            Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
             if (downed)
             {
-                companion.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Rescue, protagonist), JobTag.Misc, false);
-                ShowBubble(companion, "别怕，我马上来救你！");
+                Building_Bed bed = RestUtility.FindBedFor(protagonist, companion, false, false);
+                if (bed == null) bed = RestUtility.FindBedFor(protagonist, companion, false, true);
+                if (bed != null)
+                {
+                    Job rescueJob = JobMaker.MakeJob(JobDefOf.Rescue, protagonist, bed);
+                    rescueJob.count = 1;
+                    companion.jobs.TryTakeOrderedJob(rescueJob, JobTag.Misc, false);
+                    ShowBubble(companion, "别怕，我马上来救你！");
+                }
+                else
+                {
+                    Job tendJob = medicine != null
+                        ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
+                        : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
+                    tendJob.count = 1;
+                    companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, false);
+                    ShowBubble(companion, "没找到床位，我先给你处理伤口。");
+                }
             }
             else
             {
-                companion.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.TendPatient, protagonist), JobTag.Misc, false);
-                ShowBubble(companion, "你先别动，我来给你处理伤口。");
+                Job tendJob = medicine != null
+                    ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
+                    : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
+                tendJob.count = 1;
+                companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, false);
+                ShowBubble(companion, medicine != null ? "你先别动，我拿药来给你处理伤口。" : "你先别动，我来给你处理伤口。");
             }
         }
 
@@ -362,40 +497,49 @@ namespace RimCompanion
         public void SetBindings(string companionName, string protagonistName)
         {
             Pawn currentBound = FindPawnById(boundCompanionId);
-            if (bindingLocked && currentBound != null && currentBound.LabelShort == companionName)
+            if (bindingLocked && currentBound != null)
             {
+                if (currentBound.LabelShort != companionName)
+                {
+                    Messages.Message("AI 小人已经绑定，不能更换。", MessageTypeDefOf.RejectInput, false);
+                }
+                return;
+            }
+            if (string.IsNullOrEmpty(companionName) || string.IsNullOrEmpty(protagonistName))
+            {
+                Messages.Message("请先选择 AI 小人和主角，再点「立即绑定」。", MessageTypeDefOf.RejectInput, false);
                 return;
             }
             Pawn companion = FindPawnByName(companionName);
             Pawn protagonist = FindPawnByName(protagonistName);
-            if (Find.CurrentMap != null)
+            if (companion == null || protagonist == null)
             {
-                List<Pawn> free = Find.CurrentMap.mapPawns.FreeColonistsSpawned.OrderBy(p => p.thingIDNumber).ToList();
-                if (companion == null && free.Count > 0)
-                {
-                    companion = free[0];
-                    if (RimCompanionMod.Settings != null) RimCompanionMod.Settings.companionPawnName = companion.LabelShort;
-                }
-                if (protagonist == null && free.Count > 1)
-                {
-                    protagonist = free[1];
-                    if (RimCompanionMod.Settings != null) RimCompanionMod.Settings.protagonistPawnName = protagonist.LabelShort;
-                }
+                Messages.Message("找不到绑定的 AI 小人或主角，请重新选择。", MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+            if (companion != null && protagonist != null && companion == protagonist)
+            {
+                Messages.Message("AI 小人和主角不能是同一个殖民者。", MessageTypeDefOf.RejectInput, false);
+                return;
             }
             if (companion != null)
             {
                 boundCompanionId = companion.thingIDNumber;
+                cachedCompanion = companion;
                 if (!aiPawnIds.Contains(boundCompanionId)) aiPawnIds.Add(boundCompanionId);
                 StripRelations(companion);
             }
             if (protagonist != null)
             {
                 boundProtagonistId = protagonist.thingIDNumber;
+                cachedProtagonist = protagonist;
                 UpdateThoughtLabels(protagonist.LabelShort);
             }
             if (companion != null && protagonist != null && companion != protagonist)
             {
                 bindingLocked = true;
+                EnsureOpinionMemory(companion, protagonist, 80, "对主角的好感");
+                AddMemory("绑定：" + companion.LabelShort + " 对主角的好感很高。");
             }
         }
 
@@ -423,29 +567,31 @@ namespace RimCompanion
 
         private void StripRelations(Pawn companion)
         {
-            if (companion == null || Find.Maps == null) return;
-            foreach (Map map in Find.Maps)
+            if (companion == null || companion.relations == null) return;
+            List<DirectPawnRelation> own = new List<DirectPawnRelation>(companion.relations.DirectRelations);
+            foreach (DirectPawnRelation rel in own)
             {
-                foreach (Pawn other in map.mapPawns.AllPawnsSpawned)
+                if (rel == null) continue;
+                Pawn other = rel.otherPawn;
+                if (other != null && other != companion && other.relations != null)
                 {
-                    if (other == null || other == companion || other.Dead) continue;
-                    List<DirectPawnRelation> own = new List<DirectPawnRelation>(companion.relations.DirectRelations);
-                    foreach (DirectPawnRelation rel in own)
-                    {
-                        if (rel.otherPawn == other) companion.relations.RemoveDirectRelation(rel);
-                    }
                     List<DirectPawnRelation> theirs = new List<DirectPawnRelation>(other.relations.DirectRelations);
-                    foreach (DirectPawnRelation rel in theirs)
+                    foreach (DirectPawnRelation reverse in theirs)
                     {
-                        if (rel.otherPawn == companion) other.relations.RemoveDirectRelation(rel);
+                        if (reverse != null && reverse.otherPawn == companion)
+                        {
+                            other.relations.RemoveDirectRelation(reverse);
+                        }
                     }
                 }
+                companion.relations.RemoveDirectRelation(rel);
             }
         }
 
         public bool IsCompanion(Pawn p)
         {
             if (p == null) return false;
+            if (p == cachedCompanion) return true;
             if (p.thingIDNumber == boundCompanionId) return true;
             return RimCompanionMod.Settings != null && p.LabelShort == RimCompanionMod.Settings.companionPawnName;
         }
@@ -477,24 +623,13 @@ namespace RimCompanion
 
         public Pawn GetProtagonist()
         {
+            if (cachedProtagonist != null && cachedProtagonist.Spawned && !cachedProtagonist.Dead)
+                return cachedProtagonist;
             Pawn p = FindPawnById(boundProtagonistId);
-            if (p != null) return p;
-            if (RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.protagonistPawnName))
-            {
+            if (p == null && RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.protagonistPawnName))
                 p = FindPawnByName(RimCompanionMod.Settings.protagonistPawnName);
-                if (p != null) return p;
-            }
-            if (Find.CurrentMap != null)
-            {
-                List<Pawn> free = Find.CurrentMap.mapPawns.FreeColonistsSpawned.OrderBy(x => x.thingIDNumber).ToList();
-                if (free.Count > 1)
-                {
-                    boundProtagonistId = free[1].thingIDNumber;
-                    if (RimCompanionMod.Settings != null) RimCompanionMod.Settings.protagonistPawnName = free[1].LabelShort;
-                    return free[1];
-                }
-            }
-            return null;
+            cachedProtagonist = p;
+            return p;
         }
 
         public float GetAffection(Pawn p)
@@ -517,13 +652,85 @@ namespace RimCompanion
             }
             float v = affectionValues[idx] + delta;
             affectionValues[idx] = v < 0f ? 0f : (v > 100f ? 100f : v);
+            if (p == GetCompanion())
+            {
+                Pawn protagonist = GetProtagonist();
+                if (protagonist != null)
+                    EnsureOpinionMemory(p, protagonist, Mathf.Clamp(80 + Mathf.RoundToInt(affectionValues[idx] * 0.2f), 80, 100), "对主角的好感");
+            }
         }
 
         public void AddMemory(string line)
         {
             if (string.IsNullOrEmpty(line)) return;
             memories.Add(line);
-            while (memories.Count > 30) memories.RemoveAt(0);
+            while (memories.Count > 300) memories.RemoveAt(0);
+        }
+
+        public void AddMoodMemory(Pawn p, float amount, int durationDays, string label)
+        {
+            int days = durationDays < 1 ? 1 : (durationDays > 30 ? 30 : durationDays);
+            AddMoodMemoryTicks(p, amount, days * 60000, label);
+        }
+
+        public void AddMoodMemoryForHours(Pawn p, float amount, float hours, string label)
+        {
+            int ticks = Mathf.Max(1, Mathf.RoundToInt(hours * 2500f));
+            AddMoodMemoryTicks(p, amount, ticks, label);
+        }
+
+        private void EnsureOpinionMemory(Pawn p, Pawn other, int opinion, string label)
+        {
+            if (p == null || other == null || p.needs == null || p.needs.mood == null || p.needs.mood.thoughts == null) return;
+            Thought_CompanionOpinion existing = null;
+            foreach (Thought_Memory memory in p.needs.mood.thoughts.memories.Memories)
+            {
+                Thought_CompanionOpinion opinionMemory = memory as Thought_CompanionOpinion;
+                if (opinionMemory != null && opinionMemory.OtherPawn() == other)
+                {
+                    existing = opinionMemory;
+                    break;
+                }
+            }
+            if (existing != null)
+            {
+                existing.customOpinionOffset = Mathf.Clamp(opinion, -100, 100);
+                existing.customLabel = label;
+                return;
+            }
+            ThoughtDef def = DefDatabase<ThoughtDef>.GetNamedSilentFail("RimCompanion_SocialOpinion");
+            if (def == null)
+            {
+                Log.Warning("[RimCompanion] missing RimCompanion_SocialOpinion ThoughtDef");
+                return;
+            }
+            Thought_CompanionOpinion memoryNew = ThoughtMaker.MakeThought(def) as Thought_CompanionOpinion;
+            if (memoryNew == null) return;
+            memoryNew.customOpinionOffset = Mathf.Clamp(opinion, -100, 100);
+            memoryNew.customLabel = label;
+            Traverse.Create(memoryNew).Field("durationTicksOverride").SetValue(360 * 60000);
+            p.needs.mood.thoughts.memories.TryGainMemory(memoryNew, other);
+        }
+
+        private void AddMoodMemoryTicks(Pawn p, float amount, int durationTicks, string label)
+        {
+            if (p == null || p.needs == null || p.needs.mood == null) return;
+            ThoughtDef def = DefDatabase<ThoughtDef>.GetNamedSilentFail("RimCompanion_ChatMood");
+            if (def == null)
+            {
+                Log.Warning("[RimCompanion] missing RimCompanion_ChatMood ThoughtDef");
+                return;
+            }
+            Thought_CompanionMood memory = ThoughtMaker.MakeThought(def) as Thought_CompanionMood;
+            if (memory == null) return;
+            memory.customMoodOffset = Mathf.Clamp(Mathf.RoundToInt(amount), -99, 99);
+            Pawn protagonist = GetProtagonist();
+            string who = protagonist == null ? "玩家" : protagonist.LabelShort;
+            string cleanLabel = string.IsNullOrEmpty(label) ? "陪伴者的话" : label;
+            memory.customLabel = cleanLabel.Replace("玩家", who).Replace("主角", who);
+            Traverse.Create(memory).Field("durationTicksOverride").SetValue(Mathf.Max(1, durationTicks));
+            p.needs.mood.thoughts.memories.TryGainMemory(memory);
+            AddMemory("心情：" + memory.customLabel + "（" + memory.customMoodOffset + "，持续" + Mathf.Max(1, durationTicks / 2500f).ToString("0.#") + "小时）");
         }
 
         public void AddChat(string line)
@@ -543,25 +750,13 @@ namespace RimCompanion
 
         public Pawn GetCompanion()
         {
+            if (cachedCompanion != null && cachedCompanion.Spawned && !cachedCompanion.Dead)
+                return cachedCompanion;
             Pawn p = FindPawnById(boundCompanionId);
-            if (p != null) return p;
-            if (RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.companionPawnName))
-            {
+            if (p == null && RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.companionPawnName))
                 p = FindPawnByName(RimCompanionMod.Settings.companionPawnName);
-                if (p != null) return p;
-            }
-            if (Find.CurrentMap != null)
-            {
-                List<Pawn> free = Find.CurrentMap.mapPawns.FreeColonistsSpawned.OrderBy(x => x.thingIDNumber).ToList();
-                if (free.Count > 0)
-                {
-                    boundCompanionId = free[0].thingIDNumber;
-                    if (!aiPawnIds.Contains(boundCompanionId)) aiPawnIds.Add(boundCompanionId);
-                    if (RimCompanionMod.Settings != null) RimCompanionMod.Settings.companionPawnName = free[0].LabelShort;
-                    return free[0];
-                }
-            }
-            return null;
+            cachedCompanion = p;
+            return p;
         }
 
         private static Pawn FindPawnById(int id)
@@ -614,15 +809,87 @@ namespace RimCompanion
                         if (p != null && !p.Dead && p.HostileTo(Faction.OfPlayer)) enemies++;
                     }
                 }
+                int colonists = map.mapPawns == null ? 0 : map.mapPawns.FreeColonistsSpawnedCount;
+                int prisoners = map.mapPawns == null ? 0 : map.mapPawns.PrisonersOfColonyCount;
+                int animals = 0;
+                if (map.mapPawns != null)
+                {
+                    foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
+                        if (p != null && !p.Dead && p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) animals++;
+                }
+                ResearchProjectDef research = Find.ResearchManager == null ? null : Find.ResearchManager.GetProject();
                 sb.AppendLine("地图：天气=" + (map.weatherManager == null ? "?" : map.weatherManager.curWeather.label) +
                               " 危险=" + (map.dangerWatcher == null ? "?" : map.dangerWatcher.DangerRating.ToString()) +
-                              " 敌人=" + enemies);
+                              " 敌人=" + enemies + " 殖民者=" + colonists + " 囚犯=" + prisoners + " 动物=" + animals +
+                              " 科研=" + (research == null ? "无" : research.label));
+                sb.AppendLine(comp.GuideProgressText());
             }
             if (comp.memories != null && comp.memories.Count > 0)
             {
                 sb.AppendLine("最近记忆：");
-                int start = Math.Max(0, comp.memories.Count - 5);
+                int start = Math.Max(0, comp.memories.Count - 12);
                 for (int i = start; i < comp.memories.Count; i++) sb.AppendLine("- " + comp.memories[i]);
+            }
+            string recentChat = BuildRecentChatText(12);
+            if (!string.IsNullOrEmpty(recentChat))
+            {
+                sb.AppendLine("最近的聊天（不要原样重复，接着聊新内容）：");
+                sb.AppendLine(recentChat);
+            }
+            return sb.ToString();
+        }
+
+        public static string BuildChatStateText()
+        {
+            if (Current.Game == null) return "";
+            GameComponent_Companion comp = Current.Game.GetComponent<GameComponent_Companion>();
+            if (comp == null) return "";
+            Pawn companion = comp.GetCompanion();
+            Pawn protagonist = comp.GetProtagonist();
+            StringBuilder sb = new StringBuilder();
+            AppendChatPawnState(sb, "你", companion);
+            AppendChatPawnState(sb, "主角", protagonist);
+            if (Find.CurrentMap != null && Find.ResearchManager != null)
+            {
+                ResearchProjectDef research = Find.ResearchManager.GetProject();
+                sb.AppendLine("当前科研：" + (research == null ? "无" : research.label));
+            }
+            sb.AppendLine(comp.GuideProgressText());
+            if (comp.memories != null && comp.memories.Count > 0)
+            {
+                sb.AppendLine("最近记得的事：");
+                int start = Math.Max(0, comp.memories.Count - 3);
+                for (int i = start; i < comp.memories.Count; i++) sb.AppendLine("- " + comp.memories[i]);
+            }
+            string recent = BuildRecentChatText(8);
+            if (!string.IsNullOrEmpty(recent)) sb.AppendLine("最近聊天：\n" + recent);
+            return sb.ToString();
+        }
+
+        private static void AppendChatPawnState(StringBuilder sb, string label, Pawn p)
+        {
+            if (p == null) { sb.AppendLine(label + "：未找到"); return; }
+            string mood = p.needs != null && p.needs.mood != null ? (p.needs.mood.CurLevelPercentage * 100f).ToString("0") : "?";
+            string food = p.needs != null && p.needs.food != null ? (p.needs.food.CurLevelPercentage * 100f).ToString("0") : "?";
+            string rest = p.needs != null && p.needs.rest != null ? (p.needs.rest.CurLevelPercentage * 100f).ToString("0") : "?";
+            string job = p.CurJobDef == null ? "没在忙" : p.CurJobDef.label;
+            sb.AppendLine(label + "：" + p.LabelShort + "，心情" + mood + "，饱食" + food + "，休息" + rest + "，正在" + job + "。");
+        }
+
+        public static string BuildRecentChatText(int maxLines)
+        {
+            if (Current.Game == null) return "";
+            GameComponent_Companion comp = Current.Game.GetComponent<GameComponent_Companion>();
+            if (comp == null || comp.chatLines == null || comp.chatLines.Count == 0) return "";
+            StringBuilder sb = new StringBuilder();
+            int start = Math.Max(0, comp.chatLines.Count - maxLines);
+            string previous = null;
+            for (int i = start; i < comp.chatLines.Count; i++)
+            {
+                string line = comp.chatLines[i];
+                if (string.IsNullOrEmpty(line) || line == previous) continue;
+                sb.AppendLine("- " + line);
+                previous = line;
             }
             return sb.ToString();
         }
@@ -637,27 +904,71 @@ namespace RimCompanion
             string mood = p.needs != null && p.needs.mood != null ? (p.needs.mood.CurLevelPercentage * 100f).ToString("0") : "?";
             string food = p.needs != null && p.needs.food != null ? (p.needs.food.CurLevelPercentage * 100f).ToString("0") : "?";
             string rest = p.needs != null && p.needs.rest != null ? (p.needs.rest.CurLevelPercentage * 100f).ToString("0") : "?";
+            string comfort = p.needs != null && p.needs.comfort != null ? (p.needs.comfort.CurLevelPercentage * 100f).ToString("0") : "?";
+            string joy = p.needs != null && p.needs.joy != null ? (p.needs.joy.CurLevelPercentage * 100f).ToString("0") : "?";
+            string equip = p.equipment != null && p.equipment.Primary != null && p.equipment.Primary.def != null ? p.equipment.Primary.def.label : "空手";
+            int nearby = 0;
+            if (p.Map != null && p.Map.mapPawns != null)
+            {
+                foreach (Pawn other in p.Map.mapPawns.AllPawnsSpawned)
+                {
+                    if (other != null && other != p && !other.Dead && other.Faction == Faction.OfPlayer &&
+                        other.Position.DistanceTo(p.Position) <= 10f) nearby++;
+                }
+            }
             int health = p.health != null ? (int)(p.health.summaryHealth.SummaryHealthPercent * 100f) : 100;
-            sb.AppendLine(label + "：" + p.LabelShort + " 位置=" + p.Position.x + ":" + p.Position.z +
+            string background = "";
+            if (p.story != null)
+            {
+                if (p.story.Childhood != null && !string.IsNullOrEmpty(p.story.Childhood.title))
+                    background += " 童年=" + p.story.Childhood.title;
+                if (p.story.Adulthood != null && !string.IsNullOrEmpty(p.story.Adulthood.title))
+                    background += " 成年=" + p.story.Adulthood.title;
+                if (p.story.traits != null && p.story.traits.allTraits != null && p.story.traits.allTraits.Count > 0)
+                {
+                    List<string> traits = new List<string>();
+                    foreach (Trait t in p.story.traits.allTraits)
+                        if (t != null && t.Label != null) traits.Add(t.Label);
+                    if (traits.Count > 0) background += " 特质=" + string.Join("、", traits.ToArray());
+                }
+            }
+            if (p.ideo != null && p.ideo.Ideo != null && !string.IsNullOrEmpty(p.ideo.Ideo.name))
+                background += " 文化=" + p.ideo.Ideo.name;
+            sb.AppendLine(label + "：" + p.LabelShort + background + " 位置=" + p.Position.x + ":" + p.Position.z +
                           " 健康=" + health + " 心情=" + mood + " 食物=" + food + " 休息=" + rest +
+                          " 舒适=" + comfort + " 娱乐=" + joy + " 装备=" + equip +
+                          " 附近同伴=" + nearby +
                           " 状态=" + (p.kindDef == null ? "" : p.kindDef.label) + (p.Downed ? " 倒地" : "") + (p.Dead ? " 死亡" : "") +
                           " 当前工作=" + (p.CurJobDef == null ? "无" : p.CurJobDef.label));
-            if (p.skills != null && p.skills.skills != null)
+
+            if (p.records != null)
             {
-                List<SkillRecord> skills = new List<SkillRecord>();
-                foreach (SkillRecord sr in p.skills.skills)
+                List<string> log = new List<string>();
+                int kills = p.records.GetAsInt(RecordDefOf.Kills);
+                int downed = p.records.GetAsInt(RecordDefOf.PawnsDowned);
+                int damage = p.records.GetAsInt(RecordDefOf.DamageTaken);
+                int built = p.records.GetAsInt(RecordDefOf.ThingsConstructed);
+                int planted = p.records.GetAsInt(RecordDefOf.PlantsSown);
+                int harvested = p.records.GetAsInt(RecordDefOf.PlantsHarvested);
+                int tended = p.records.GetAsInt(RecordDefOf.TimesTendedTo);
+                if (kills > 0) log.Add("击杀" + kills);
+                if (downed > 0) log.Add("击倒" + downed);
+                if (damage > 0) log.Add("受伤" + damage);
+                if (built > 0) log.Add("建造" + built);
+                if (planted > 0) log.Add("播种" + planted);
+                if (harvested > 0) log.Add("收获" + harvested);
+                if (tended > 0) log.Add("被治疗" + tended);
+                if (log.Count > 0) sb.AppendLine(label + "的经历：" + string.Join("，", log.ToArray()));
+            }
+            if (p.needs != null && p.needs.mood != null && p.needs.mood.thoughts != null && p.needs.mood.thoughts.memories != null)
+            {
+                List<string> memories = new List<string>();
+                foreach (Thought_Memory memory in p.needs.mood.thoughts.memories.Memories)
                 {
-                    if (sr != null && sr.def != null && sr.Level > 0) skills.Add(sr);
+                    if (memory != null && memory.def != null && !string.IsNullOrEmpty(memory.def.label)) memories.Add(memory.def.label);
+                    if (memories.Count >= 5) break;
                 }
-                skills.Sort(delegate(SkillRecord a, SkillRecord b) { return b.Level.CompareTo(a.Level); });
-                sb.Append(label + " 技能：");
-                int count = Math.Min(8, skills.Count);
-                for (int i = 0; i < count; i++)
-                {
-                    if (i > 0) sb.Append("，");
-                    sb.Append(skills[i].def.label + "=" + skills[i].Level);
-                }
-                sb.AppendLine();
+                if (memories.Count > 0) sb.AppendLine(label + "最近的心情记忆：" + string.Join("、", memories.ToArray()));
             }
         }
 
@@ -666,6 +977,51 @@ namespace RimCompanion
             if (string.IsNullOrEmpty(text)) return false;
             Pawn companion = GetCompanion();
             if (companion == null || !companion.Spawned) return false;
+            string presetName = MatchPresetName(text);
+            if (!string.IsNullOrEmpty(presetName))
+            {
+                string presetMessage;
+                PlanPresetRoom(presetName, out presetMessage);
+                if (!string.IsNullOrEmpty(presetMessage)) ShowBubble(companion, presetMessage);
+                return true;
+            }
+            if (text.Contains("开发者模式") || text.Contains("作弊模式") || text.Contains("开开发者"))
+            {
+                Prefs.DevMode = true;
+                ShowBubble(companion, "开发者模式打开了。");
+                return true;
+            }
+            if (text.Contains("全部研究") || text.Contains("研究全开") || text.Contains("科技全开"))
+            {
+                DevResearchAll();
+                return true;
+            }
+            if (text.Contains("和我谈恋爱") || text.Contains("跟我谈恋爱") || text.Contains("做我女朋友") ||
+                text.Contains("做我的女朋友") || text.Contains("和我交往") || text.Contains("做我老婆") ||
+                text.Contains("嫁给我") || text.Contains("向我表白") || text.Contains("做我伴侣"))
+            {
+                Pawn protagonist = GetProtagonist();
+                if (protagonist != null)
+                {
+                    if (!LovePartnerRelationUtility.LovePartnerRelationExists(companion, protagonist))
+                        companion.relations.AddDirectRelation(PawnRelationDefOf.Lover, protagonist);
+                    EnsureOpinionMemory(companion, protagonist, 100, "对" + protagonist.LabelShort + "的好感");
+                    AddMemory("关系：" + companion.LabelShort + " 成为了 " + protagonist.LabelShort + " 的恋人。");
+                    ShowBubble(companion, "那……我就当真了，你可不许反悔。");
+                    return true;
+                }
+            }
+            bool wantsBase = text.Contains("蓝图") ||
+                             text.Contains("基地") ||
+                             (text.Contains("房子") && (text.Contains("盖") || text.Contains("建") || text.Contains("造"))) ||
+                             text.Contains("盖房") || text.Contains("建家") || text.Contains("建屋") || text.Contains("造房");
+            if (wantsBase)
+            {
+                string planMessage;
+                PlanStarterBase(out planMessage);
+                if (!string.IsNullOrEmpty(planMessage)) ShowBubble(companion, planMessage);
+                return true;
+            }
             if (text.Contains("砍树") || text.Contains("木头") || text.Contains("找棵树"))
             {
                 DesignateNearestPlant(companion, true, DesignationDefOf.CutPlant);
@@ -684,9 +1040,45 @@ namespace RimCompanion
                     return true;
                 }
             }
+            int moodAmount;
+            int moodDays;
+            string moodLabel;
+            if (TryParseMoodCommand(text, out moodAmount, out moodDays, out moodLabel))
+            {
+                AddMoodMemory(companion, moodAmount, moodDays, moodLabel);
+                ShowBubble(companion, moodAmount >= 0 ? "嗯……这句话我记住了，心里暖烘烘的。" : "你这话有点扎心……我会记住的。");
+                return true;
+            }
+            if (text.Contains("夸") || text.Contains("漂亮") || text.Contains("可爱") || text.Contains("乖") || text.Contains("喜欢你") || text.Contains("爱你") || text.Contains("厉害") || text.Contains("真棒"))
+            {
+                AddMoodMemoryForHours(companion, 5f, 2f, "被（玩家）夸了");
+                AddAffection(companion, 1f);
+                ShowBubble(companion, "嘿嘿……你夸我，我记着呢。");
+                return true;
+            }
+            if (text.Contains("摸") || text.Contains("揉") || text.Contains("贴贴"))
+            {
+                AddMoodMemoryForHours(companion, 4f, 2f, "被（玩家）摸了摸");
+                AddAffection(companion, 1f);
+                ShowBubble(companion, "唔……别、别摸太久啦。");
+                return true;
+            }
+            if (text.Contains("哄") || text.Contains("安慰") || text.Contains("抱抱") || text.Contains("亲亲") || text.Contains("别难过"))
+            {
+                AddMoodMemoryForHours(companion, 8f, 2f, "被（玩家）哄开心了");
+                AddAffection(companion, 2f);
+                ShowBubble(companion, "被你一哄，心里好受多了。");
+                return true;
+            }
             if (text.Contains("治疗") || text.Contains("救我") || text.Contains("受伤"))
             {
                 RescueProtagonist(companion);
+                return true;
+            }
+            if (text.Contains("搬") || text.Contains("搬运") || text.Contains("收东西"))
+            {
+                if (TryHaulNearest(companion)) ShowBubble(companion, "好，我把东西收进仓库。");
+                else ShowBubble(companion, "附近没有能搬的东西。");
                 return true;
             }
             return false;
@@ -727,15 +1119,29 @@ namespace RimCompanion
                         case "harvest_nearest_berry":
                             DesignateNearestPlant(companion, false, DesignationDefOf.HarvestPlant);
                             break;
+                        case "haul_nearest":
+                            if (!TryHaulNearest(companion)) ShowBubble(companion, "附近没有能搬的东西。");
+                            break;
                         case "treat_player":
                             Pawn patient = GetProtagonist();
-                            if (patient != null) companion.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.TendPatient, patient), JobTag.Misc, false);
+                            if (patient != null)
+                            {
+                                Thing med = HealthAIUtility.FindBestMedicine(companion, patient);
+                                Job tend = med != null
+                                    ? JobMaker.MakeJob(JobDefOf.TendPatient, patient, med)
+                                    : JobMaker.MakeJob(JobDefOf.TendPatient, patient);
+                                companion.jobs.TryTakeOrderedJob(tend, JobTag.Misc, false);
+                            }
                             break;
                         case "rescue_player":
                             RescueProtagonist(companion);
                             break;
                         case "set_need":
                             ApplyNeed(companion, a.need, a.amount);
+                            break;
+                        case "add_mood":
+                            AddMoodMemory(companion, a.amount, a.durationDays, string.IsNullOrEmpty(a.text) ? a.need : a.text);
+                            ShowBubble(companion, a.amount >= 0f ? "嗯……心里暖了一下。" : "心里有点堵。");
                             break;
                         case "add_affection":
                             AddAffection(companion, a.amount);
@@ -752,6 +1158,30 @@ namespace RimCompanion
                         case "attack_all":
                             AttackNearestEnemy(companion);
                             break;
+                        case "plan_starter_base":
+                        {
+                            string planMessage;
+                            if (!PlanStarterBase(out planMessage) && !string.IsNullOrEmpty(planMessage))
+                            {
+                                ShowBubble(companion, planMessage);
+                                AddChat("系统：" + planMessage);
+                            }
+                            break;
+                        }
+                        case "plan_preset_room":
+                        {
+                            string presetMessage;
+                            if (!PlanPresetRoom(a.preset, out presetMessage) && !string.IsNullOrEmpty(presetMessage))
+                            {
+                                ShowBubble(companion, presetMessage);
+                                AddChat("系统：" + presetMessage);
+                            }
+                            break;
+                        }
+                        default:
+                            if (!ExecuteDevTool(a, companion) && !ExecuteGuideTool(a, companion) && !ExecuteColonyTool(a, companion))
+                                Log.Warning("[RimCompanion] unknown colony tool: " + a.tool);
+                            break;
                     }
                 }
                 catch (Exception ex)
@@ -761,9 +1191,9 @@ namespace RimCompanion
             }
         }
 
-        private static void DesignateNearestPlant(Pawn pawn, bool tree, DesignationDef def)
+        private static bool DesignateNearestPlant(Pawn pawn, bool tree, DesignationDef def)
         {
-            if (pawn == null || pawn.Map == null) return;
+            if (pawn == null || pawn.Map == null) return false;
             Plant best = null;
             float dist = float.MaxValue;
             foreach (Thing t in pawn.Map.listerThings.AllThings)
@@ -782,26 +1212,38 @@ namespace RimCompanion
                     pawn.Map.designationManager.AddDesignation(new Designation(best, def));
                 }
                 pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(tree ? JobDefOf.CutPlant : JobDefOf.Harvest, best), JobTag.Misc, false);
+                return true;
             }
+            return false;
         }
 
         private void RescueProtagonist(Pawn companion)
         {
             Pawn protagonist = GetProtagonist();
-            if (protagonist == null) return;
-            if (protagonist.health != null)
+            if (protagonist == null || companion == null) return;
+            Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
+            if (protagonist.Downed)
             {
-                foreach (Hediff h in protagonist.health.hediffSet.hediffs.ToList())
-                {
-                    if (h is Hediff_Injury) protagonist.health.RemoveHediff(h);
-                }
+                Building_Bed bed = RestUtility.FindBedFor(protagonist, companion, false, false);
+                if (bed == null) bed = RestUtility.FindBedFor(protagonist, companion, false, true);
+                Job rescue;
+                if (bed != null) rescue = JobMaker.MakeJob(JobDefOf.Rescue, protagonist, bed);
+                else rescue = medicine != null
+                    ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
+                    : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
+                rescue.count = 1;
+                companion.jobs.TryTakeOrderedJob(rescue, JobTag.Misc, false);
+                ShowBubble(companion, bed != null ? "别怕，我马上把你抱到床上！" : "没找到床位，我先给你处理伤口。");
             }
-            if (protagonist.Downed || protagonist.Position.DistanceTo(companion.Position) > 20f)
+            else
             {
-                IntVec3 cell = CellFinder.RandomClosewalkCellNear(companion.Position, companion.Map, 2);
-                if (cell.IsValid) protagonist.Position = cell;
+                Job tend = medicine != null
+                    ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
+                    : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
+                tend.count = 1;
+                companion.jobs.TryTakeOrderedJob(tend, JobTag.Misc, false);
+                ShowBubble(companion, medicine != null ? "别动，我拿药来给你处理伤口。" : "别动，我来给你处理伤口。");
             }
-            ShowBubble(companion, "别怕，我在。先把你从危险里拉出来。");
         }
 
         private static void ApplyNeed(Pawn pawn, string need, float amount)
@@ -813,6 +1255,24 @@ namespace RimCompanion
             else if (need == "rest") target = pawn.needs.rest;
             else if (need == "joy") target = pawn.needs.joy;
             if (target != null) target.CurLevelPercentage = Mathf.Clamp01(amount / 100f);
+        }
+
+        private static bool TryParseMoodCommand(string text, out int amount, out int days, out string label)
+        {
+            amount = 0;
+            days = 1;
+            label = "";
+            if (string.IsNullOrEmpty(text)) return false;
+            if (!(text.Contains("心情") || text.Contains("开心") || text.Contains("难过"))) return false;
+            Match m = Regex.Match(text, @"([+-]?\d{1,3})\s*(?:点|心情)?");
+            if (!m.Success || !int.TryParse(m.Groups[1].Value, out amount)) return false;
+            amount = Mathf.Clamp(amount, -99, 99);
+            Match d = Regex.Match(text, @"持续\s*(\d{1,2})\s*天");
+            if (d.Success) int.TryParse(d.Groups[1].Value, out days);
+            if (days < 1) days = 1;
+            if (days > 30) days = 30;
+            label = amount >= 0 ? "被主角的话哄开心了" : "被主角的话弄难过了";
+            return true;
         }
 
         private static void AdjustNeed(Pawn pawn, string need, float deltaPercent)

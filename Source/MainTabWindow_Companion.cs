@@ -12,9 +12,7 @@ namespace RimCompanion
 {
     public class MainTabWindow_Companion : MainTabWindow
     {
-        private string input = "";
         private Vector2 scroll = Vector2.zero;
-        private bool waiting;
         private string pendingReply;
         private BrainAction[] pendingActions;
         private string pendingError;
@@ -39,9 +37,9 @@ namespace RimCompanion
 
         public override void DoWindowContents(Rect inRect)
         {
-            if (Widgets.ButtonText(new Rect(0f, 0f, 170f, 30f), "打开聊天窗口"))
+            if (Widgets.ButtonText(new Rect(0f, 0f, 170f, 30f), RimCompanionMod.IsChatWindowOpen() ? "关闭聊天窗口" : "打开聊天窗口"))
             {
-                OpenChatWindow();
+                RimCompanionMod.ToggleChatWindow(true);
             }
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             if (comp != null && RimCompanionMod.Settings != null)
@@ -55,20 +53,6 @@ namespace RimCompanion
                 Widgets.Label(new Rect(180f, 5f, inRect.width - 180f, 24f), line);
             }
             RimCompanionMod.DrawSettingsContents(new Rect(0f, 38f, inRect.width, inRect.height - 38f));
-        }
-
-        private void OpenChatWindow()
-        {
-            List<Window> windows = new List<Window>(Find.WindowStack.Windows);
-            foreach (Window window in windows)
-            {
-                if (window is Window_CompanionChat)
-                {
-                    window.Close(true);
-                }
-            }
-            Find.WindowStack.Add(new Window_CompanionChat());
-            Find.MainTabsRoot.EscapeCurrentTab(false);
         }
 
         private void OpenPawnMenu(bool forCompanion)
@@ -139,13 +123,11 @@ namespace RimCompanion
                         comp.ShowBubble(comp.GetCompanion(), pendingReply);
                     }
                     pendingReply = null;
-                    waiting = false;
                 }
                 if (!string.IsNullOrEmpty(pendingError))
                 {
                     if (comp != null) comp.AddChat("系统：" + pendingError);
                     pendingError = null;
-                    waiting = false;
                 }
             }
         }
@@ -155,7 +137,6 @@ namespace RimCompanion
             if (string.IsNullOrEmpty(text) || text.Trim().Length == 0) return;
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             if (comp != null) comp.AddChat("你：" + text);
-            waiting = true;
             CompanionBrain.AskAsync(text, delegate(string content)
             {
                 BrainReply reply = CompanionBrain.ParseReply(content);

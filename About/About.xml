@@ -3,11 +3,12 @@
   <name>陪伴</name>
   <author>大肥鱼</author>
   <packageId>local.rimcompanion</packageId>
-  <modVersion>0.2.0</modVersion>
+  <modVersion>0.9.1</modVersion>
   <supportedVersions>
     <li>1.6</li>
+    <li>1.7</li>
   </supportedVersions>
-  <description>绑定一个由 AI 控制的殖民者和一个主角殖民者，在游戏内直接聊天并下达自然语言指令。支持跟随、砍树、采集、治疗、救援、战斗等行动，以及自定义头顶标记、接管/交回控制和会随主角状态变化的陪伴心情。独立 C# 实现，仅需 Harmony，无需 Python 或外部程序。</description>
+  <description>支持 RimWorld 1.6 / 1.7。绑定一个由 AI 控制的殖民者和一个主角殖民者，在游戏内直接聊天并下达自然语言指令。支持跟随、砍树、采集、治疗、救援、战斗等行动，也会按自身需求休息、进食、采集、打猎、换武器和娱乐，闲下来时还会随机冒出自己的小念头。可以自动规划一座 11×9 的前期基地并为墙、门、地板、床、桌椅、火把和仓库区拍下蓝图；内置 126 个工具目录、16 套房间预设与 58 个任务攻略，可管理工作优先级、作息、研究、生产、医疗、仓储和温控。包含自定义头顶标记、接管/交回控制、会随主角状态变化的陪伴心情，以及会显示在状态栏的对话心情记忆；玩家不知道干什么时会按攻略推进科研，并可使用开发者级修复、生成、传送、改技能等指令。独立 C# 实现，仅需 Harmony，无需 Python 或外部程序。注意：本 Mod 并不完善，作者基本不会更新；如果有人愿意续写、完善或接手维护，请在 GitHub 或创意工坊联系 @Luo-qi-7，因为我也想玩！！！</description>
   <modDependencies>
     <li>
       <packageId>brrainz.harmony</packageId>

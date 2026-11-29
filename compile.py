@@ -12,7 +12,6 @@ refs = [
     os.path.join(managed, 'UnityEngine.CoreModule.dll'),
     os.path.join(managed, 'UnityEngine.IMGUIModule.dll'),
     os.path.join(managed, 'UnityEngine.TextRenderingModule.dll'),
-    os.path.join(managed, 'UnityEngine.InputLegacyModule.dll'),
     os.path.join(managed, 'UnityEngine.JSONSerializeModule.dll'),
     os.path.join(managed, 'netstandard.dll'),
     harmony,

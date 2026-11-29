@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -43,23 +42,77 @@ namespace RimCompanion
         }
     }
 
-    [HarmonyPatch]
-    public static class Patch_GenMapUI_DrawPawnLabel
+    [HarmonyPatch(typeof(Pawn_HealthTracker), "PostApplyDamage")]
+    public static class Patch_Pawn_HealthTracker_PostApplyDamage
     {
-        private static IEnumerable<MethodBase> TargetMethods()
+        public static void Postfix(Pawn_HealthTracker __instance, DamageInfo dinfo, float totalDamageDealt)
         {
-            return typeof(GenMapUI).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
-                .Where(m => m.Name == "DrawPawnLabel");
-        }
+            if (__instance == null || totalDamageDealt <= 0f) return;
+            Pawn victim = Traverse.Create(__instance).Field("pawn").GetValue<Pawn>();
+            if (victim == null) return;
+            Pawn attacker = dinfo.Instigator as Pawn;
+            if (attacker == null) return;
 
-        public static void Postfix(object[] __args)
-        {
-            if (__args == null || __args.Length < 2) return;
-            Pawn pawn = __args[0] as Pawn;
-            if (pawn == null || !(__args[1] is Vector2)) return;
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
-            if (comp == null || !comp.IsAIControlled(pawn) || !CompanionOverlay.IsWorking(pawn)) return;
-            CompanionOverlay.DrawWorkingLabelAt((Vector2)__args[1], pawn.LabelShort);
+            if (comp == null || !comp.IsCompanion(victim) || !comp.IsAIControlled(victim)) return;
+            if (comp.GetProtagonist() != attacker) return;
+
+            ThoughtDef thought = DefDatabase<ThoughtDef>.GetNamedSilentFail("RimCompanion_ProtagonistHurtMe");
+            if (thought != null && victim.needs != null && victim.needs.mood != null && victim.needs.mood.thoughts != null)
+            {
+                victim.needs.mood.thoughts.memories.TryGainMemory(thought);
+            }
+            comp.ShowBubble(victim, "好疼……你为什么打我？");
+            comp.AddChat("系统：" + victim.LabelShort + " 被主角攻击了，心情 -8。");
+        }
+    }
+
+    [HarmonyPatch(typeof(GenMapUI), "DrawPawnLabel", new Type[]
+    {
+        typeof(Pawn), typeof(Vector2), typeof(float), typeof(float),
+        typeof(Dictionary<string, string>), typeof(GameFont), typeof(bool), typeof(bool)
+    })]
+    public static class Patch_GenMapUI_DrawPawnLabel_Vector
+    {
+        public static bool Prefix(Pawn pawn)
+        {
+            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+            return comp == null || !comp.IsAIControlled(pawn);
+        }
+    }
+
+    [HarmonyPatch(typeof(GenMapUI), "DrawPawnLabel", new Type[]
+    {
+        typeof(Pawn), typeof(Rect), typeof(float), typeof(float),
+        typeof(Dictionary<string, string>), typeof(GameFont), typeof(bool), typeof(bool)
+    })]
+    public static class Patch_GenMapUI_DrawPawnLabel_Rect
+    {
+        public static bool Prefix(Pawn pawn)
+        {
+            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+            return comp == null || !comp.IsAIControlled(pawn);
+        }
+    }
+
+    [HarmonyPatch(typeof(MentalStateHandler), "TryStartMentalState")]
+    public static class Patch_MentalStateHandler_TryStartMentalState
+    {
+        public static bool Prefix(MentalStateHandler __instance, MentalStateDef stateDef, ref bool __result)
+        {
+            if (__instance == null || stateDef == null) return true;
+            Pawn pawn = Traverse.Create(__instance).Field("pawn").GetValue<Pawn>();
+            if (pawn == null) return true;
+            string name = stateDef.defName ?? "";
+            if (name.IndexOf("PanicFlee", System.StringComparison.OrdinalIgnoreCase) < 0) return true;
+
+            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+            if (comp != null && comp.IsAIControlled(pawn))
+            {
+                __result = false;
+                return false;
+            }
+            return true;
         }
     }
 }
