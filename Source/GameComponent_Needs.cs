@@ -24,25 +24,23 @@ namespace RimCompanion
 
             int tick = Find.TickManager.TicksGame;
             if (tick < nextNeedDecisionTick) return;
-            nextNeedDecisionTick = tick + 600;
+            nextNeedDecisionTick = tick + 120;
 
             float rest = NeedPercent(companion, "rest");
             float food = NeedPercent(companion, "food");
             bool alreadyResting = companion.CurJobDef == JobDefOf.LayDown;
             bool alreadyEating = companion.CurJobDef == JobDefOf.Ingest;
+            if (companion.CurJobDef == JobDefOf.TendPatient || companion.CurJobDef == JobDefOf.Rescue) return;
             if (IsPlayerCareJob(companion)) return;
-            bool urgent = (rest < 0.35f && !alreadyResting) || (food < 0.30f && !alreadyEating);
-            if (!urgent && companion.CurJob != null && !IsIdleJob(companion.CurJobDef)) return;
+            if (companion.CurJob != null && !IsIdleJob(companion.CurJobDef)) return;
             if (alreadyResting || alreadyEating) return;
 
             if (rest < 0.35f)
             {
-                InterruptCurrentJob(companion);
                 if (TryRest(companion)) return;
             }
             if (food < 0.30f)
             {
-                InterruptCurrentJob(companion);
                 if (TryEat(companion)) return;
             }
 
@@ -122,6 +120,7 @@ namespace RimCompanion
         {
             if (pawn == null || pawn.jobs == null || pawn.CurJob == null) return;
             if (IsIdleJob(pawn.CurJobDef)) return;
+            if (pawn.CurJobDef == JobDefOf.TendPatient || pawn.CurJobDef == JobDefOf.Rescue) return;
             if (IsPlayerCareJob(pawn)) return;
             try { pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, false); }
             catch { }

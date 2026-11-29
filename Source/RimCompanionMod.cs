@@ -73,8 +73,7 @@ namespace RimCompanion
             Widgets.Label(new Rect(0f, y, view.width, 24f), "使用步骤：进入存档地图 → 选助手和主角 → 点「立即绑定」。");
             y += 26f;
             Widgets.Label(new Rect(0f, y, view.width, 24f), "第一次用，只看这一页就够了；接口和人格在右边「接口与人格」页。");
-            y += 34f;
-
+            y += 26f;
             bool chatOpen = IsChatWindowOpen();
             if (Widgets.ButtonText(new Rect(0f, y, 260f, 32f), chatOpen ? "隐藏陪伴聊天对话框" : "打开陪伴聊天对话框"))
                 ToggleChatWindow();

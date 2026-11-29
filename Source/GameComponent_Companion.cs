@@ -378,6 +378,8 @@ namespace RimCompanion
             bool critical = health <= 0.30f;
             bool injured = HasTendableInjury(protagonist);
             if (!downed && !critical && !injured) return;
+            if (companion.CurJobDef == JobDefOf.TendPatient || companion.CurJobDef == JobDefOf.Rescue) return;
+            if (!downed && !critical && companion.CurJob != null && !IsIdleJob(companion.CurJobDef)) return;
             if (IsPlayerCareJob(companion)) return;
             lastAutoRescueTick = tick;
             Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
@@ -528,7 +530,7 @@ namespace RimCompanion
                 cachedCompanion = companion;
                 if (!aiPawnIds.Contains(boundCompanionId)) aiPawnIds.Add(boundCompanionId);
                 StripRelations(companion);
-            }
+                }
             if (protagonist != null)
             {
                 boundProtagonistId = protagonist.thingIDNumber;
