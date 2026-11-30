@@ -10,10 +10,17 @@ namespace RimCompanion
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             if (comp == null || !comp.IsCompanion(p) || !comp.IsAIControlled(p)) return ThoughtState.Inactive;
 
-            Pawn protagonist = comp.GetProtagonist();
-            if (protagonist == null) return ThoughtState.Inactive;
-
             string defName = def == null ? "" : def.defName;
+
+            Pawn protagonist = comp.GetProtagonist();
+            if (protagonist == null)
+            {
+                // 主角已死亡时 GetProtagonist() 会返回 null，这里单独把“主角死亡”这条持久心情托住。
+                if (defName == "RimCompanion_ProtagonistDead" && comp.ProtagonistIsGone)
+                    return ThoughtState.ActiveAtStage(0);
+                return ThoughtState.Inactive;
+            }
+
             if (protagonist.Dead)
                 return defName == "RimCompanion_ProtagonistDead" ? ThoughtState.ActiveAtStage(0) : ThoughtState.Inactive;
 
