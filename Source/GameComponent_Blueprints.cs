@@ -10,6 +10,149 @@ namespace RimCompanion
     {
         private int lastStarterBlueprintTick = -99999;
         private int starterPresetIndex = 0;
+        // 玩家通过聊天指定的建材 DefName（为空则自动挑）。拍完蓝图后清空。
+        private static string forcedBlueprintStuff = null;
+        // 本次拍蓝图时关于材料的提示（指定材料没货、改用别的等），拍完统一告诉玩家一次。
+        private static string blueprintStuffNote = null;
+        // 泛指“石砖”时用这个标记，实际按库存挑地图上最多的那种石砖。
+        private const string AnyStoneBlocks = "@StoneBlocks";
+        // 一张蓝图大致需要的材料量：低于这个数就认为“不够用”，优先换别的材料。
+        private const int BlueprintStuffEnough = 150;
+        // 正在记录的这一批蓝图（只在 RunWithBlueprintStuff 期间不为空）和上一批，用于“撤销”。
+        // 按“地图+格子+建筑类型”记录：蓝图开工后会被同位置的框架替换，存 Thing 引用会丢。
+        private class PlacedBlueprintRecord
+        {
+            public Map map;
+            public IntVec3 cell;
+            public BuildableDef def;
+        }
+        private static List<PlacedBlueprintRecord> recordingBlueprints = null;
+        private static List<PlacedBlueprintRecord> lastBlueprintBatch = null;
+
+        // 把中文材料名解析成 ThingDef（材料用的 defName）。返回 null 表示没指定。
+        // 只匹配完整的材料词，避免“布置/布局”被当成布、“金属”被当成金子。
+        public static string ResolveBlueprintStuffName(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            // 顺序很重要：先匹配更具体的
+            if (ContainsAny(text, "塑钢")) return "Plasteel";
+            if (ContainsAny(text, "玻璃")) return "Glass"; // 原版没有玻璃，装了相关 Mod 才生效；找不到会自动换别的材料
+            if (ContainsAny(text, "玉石", "翡翠", "玉制", "用玉")) return "Jade";
+            if (ContainsAny(text, "花岗岩")) return "BlocksGranite";
+            if (ContainsAny(text, "大理石")) return "BlocksMarble";
+            if (ContainsAny(text, "石灰岩")) return "BlocksLimestone";
+            if (ContainsAny(text, "砂岩")) return "BlocksSandstone";
+            if (ContainsAny(text, "板岩")) return "BlocksSlate";
+            if (ContainsAny(text, "石砖", "石头", "石块", "石材", "砖石", "石制", "石质", "石墙", "用石")) return AnyStoneBlocks;
+            if (ContainsAny(text, "钢铁", "钢材", "钢制", "钢墙", "用钢")) return "Steel";
+            if (ContainsAny(text, "木头", "木材", "木料", "木制", "木质", "木板", "原木", "木墙", "木屋", "用木")) return "WoodLog";
+            if (ContainsAny(text, "布料", "织物", "布制", "用布")) return "Cloth";
+            if (ContainsAny(text, "白银", "银子", "银制", "银质", "用银")) return "Silver";
+            if (ContainsAny(text, "黄金", "金子", "金制", "金质", "用金")) return "Gold";
+            if (ContainsAny(text, "铀")) return "Uranium";
+            return null;
+        }
+
+        // AI 动作里 stuff 字段的短写法（整个字段完全等于这些字时才认）。
+        public static string ResolveShortStuffToken(string token)
+        {
+            switch (token)
+            {
+                case "木": case "木头": case "wood": case "Wood": return "WoodLog";
+                case "钢": case "钢铁": case "steel": case "Steel": return "Steel";
+                case "石": case "石砖": case "stone": case "Stone": return AnyStoneBlocks;
+                case "塑钢": return "Plasteel";
+                case "玻璃": return "Glass";
+                case "玉": return "Jade";
+                case "银": return "Silver";
+                case "金": return "Gold";
+                case "布": return "Cloth";
+                case "铀": return "Uranium";
+                default: return null;
+            }
+        }
+
+        private static bool ContainsAny(string text, params string[] words)
+        {
+            for (int i = 0; i < words.Length; i++)
+            {
+                if (text.Contains(words[i])) return true;
+            }
+            return false;
+        }
+
+        // 统一入口：带着指定材料执行一次拍蓝图，无论成功、失败还是抛异常都会清掉指定材料，
+        // 并把材料提示（例如“没有钢铁，改用木头”）告诉玩家一次。
+        private bool RunWithBlueprintStuff(string stuffName, Func<bool> plan)
+        {
+            forcedBlueprintStuff = stuffName;
+            blueprintStuffNote = null;
+            recordingBlueprints = new List<PlacedBlueprintRecord>();
+            try
+            {
+                return plan();
+            }
+            finally
+            {
+                // 记下这一批拍下的蓝图，方便玩家说“撤销”时一键清掉。
+                if (recordingBlueprints != null && recordingBlueprints.Count > 0) lastBlueprintBatch = recordingBlueprints;
+                recordingBlueprints = null;
+                forcedBlueprintStuff = null;
+                string note = blueprintStuffNote;
+                blueprintStuffNote = null;
+                if (!string.IsNullOrEmpty(note)) AddChat("系统：" + note);
+            }
+        }
+
+        private static void NoteBlueprintStuff(string note)
+        {
+            if (string.IsNullOrEmpty(blueprintStuffNote)) blueprintStuffNote = note;
+        }
+
+        private static bool StuffFitsDef(ThingDef stuff, ThingDef def)
+        {
+            if (stuff == null || !stuff.IsStuff || stuff.stuffProps == null || stuff.stuffProps.categories == null) return false;
+            if (def.stuffCategories == null || def.stuffCategories.Count == 0) return true;
+            return stuff.stuffProps.categories.Any(c => def.stuffCategories.Contains(c));
+        }
+
+        private static int StuffCount(Map map, ThingDef stuff)
+        {
+            if (map == null || map.resourceCounter == null || stuff == null) return 0;
+            return map.resourceCounter.GetCount(stuff);
+        }
+
+        // 解析玩家指定的材料：泛指石砖时挑库存最多的一种；返回 null 表示不可用。
+        private static ThingDef ResolveForcedStuff(ThingDef def, Map map)
+        {
+            if (string.IsNullOrEmpty(forcedBlueprintStuff)) return null;
+            if (forcedBlueprintStuff == AnyStoneBlocks)
+            {
+                ThingDef best = null;
+                int bestCount = 0;
+                foreach (ThingDef thing in DefDatabase<ThingDef>.AllDefs)
+                {
+                    if (thing == null || thing.defName == null || !thing.defName.StartsWith("Blocks")) continue;
+                    if (!StuffFitsDef(thing, def)) continue;
+                    int c = StuffCount(map, thing);
+                    if (c > bestCount) { best = thing; bestCount = c; }
+                }
+                if (best == null) NoteBlueprintStuff("仓库里没有石砖（要先在石匠台把石块切成石砖），这次改用别的材料。");
+                return best;
+            }
+            ThingDef forced = DefDatabase<ThingDef>.GetNamedSilentFail(forcedBlueprintStuff);
+            if (forced == null) return null;
+            if (!StuffFitsDef(forced, def)) return null; // 这个建筑不能用该材料（比如床不能用石砖），静默换别的
+            int count = StuffCount(map, forced);
+            if (count <= 0)
+            {
+                NoteBlueprintStuff("仓库里没有" + forced.LabelCap + "，这次改用别的材料。");
+                return null;
+            }
+            if (count < BlueprintStuffEnough)
+                NoteBlueprintStuff(forced.LabelCap + "只有 " + count + " 个，可能不够整张蓝图用，缺的部分会显示缺料。");
+            return forced;
+        }
 
         public bool PlanStarterBase(out string message)
         {
@@ -20,9 +163,11 @@ namespace RimCompanion
                 message = "先绑定一个 AI 小人，我才能拍基地蓝图。";
                 return false;
             }
-            if (Find.TickManager != null && Find.TickManager.TicksGame - lastStarterBlueprintTick < 6000)
+            // 冷却只在“附近确实还有蓝图/框架在建”时才生效；如果玩家把蓝图取消了，就允许立刻重拍。
+            if (Find.TickManager != null && Find.TickManager.TicksGame - lastStarterBlueprintTick < 6000
+                && HasPendingBlueprintsNear(companion))
             {
-                message = "刚拍过一张基地蓝图，等一会儿再规划下一张。";
+                message = "附近还有没建完的蓝图，等它建好或取消后再规划下一张。";
                 return false;
             }
 
@@ -178,27 +323,103 @@ namespace RimCompanion
             if (!def.BuildableByPlayer || !def.IsResearchFinished) return false;
             AcceptanceReport report = GenConstruct.CanPlaceBlueprintAt(def, cell, rotation, map, false, null, null, stuff);
             if (!report.Accepted) return false;
-            return GenConstruct.PlaceBlueprintForBuild(def, cell, map, rotation, Faction.OfPlayer, stuff) != null;
+            Thing placed = GenConstruct.PlaceBlueprintForBuild(def, cell, map, rotation, Faction.OfPlayer, stuff);
+            if (placed != null && recordingBlueprints != null)
+                recordingBlueprints.Add(new PlacedBlueprintRecord { map = map, cell = placed.Position, def = def });
+            return placed != null;
+        }
+
+        // 撤销 AI 最近一次拍下的蓝图：还没开工的蓝图直接删，已经开工的框架按“取消”处理（材料会掉出来）。
+        // 已经建成的建筑不动。
+        public bool UndoLastBlueprints(out string message)
+        {
+            List<PlacedBlueprintRecord> batch = lastBlueprintBatch;
+            lastBlueprintBatch = null;
+            if (batch == null || batch.Count == 0)
+            {
+                message = "最近没有我拍的蓝图可以撤销。";
+                return false;
+            }
+            int removed = 0;
+            for (int i = 0; i < batch.Count; i++)
+            {
+                PlacedBlueprintRecord r = batch[i];
+                if (r == null || r.map == null || r.def == null || !r.cell.InBounds(r.map)) continue;
+                List<Thing> things = r.map.thingGrid.ThingsListAt(r.cell);
+                for (int j = things.Count - 1; j >= 0; j--)
+                {
+                    Thing t = things[j];
+                    if (t == null || t.Destroyed || t.Faction != Faction.OfPlayer) continue;
+                    if (!(t is Blueprint) && !(t is Frame)) continue;
+                    if (t.def == null || t.def.entityDefToBuild != r.def) continue;
+                    t.Destroy(DestroyMode.Cancel);
+                    removed++;
+                }
+            }
+            message = removed > 0 ? "已经撤销刚才拍的 " + removed + " 个蓝图。" : "刚才的蓝图已经建好或被清掉了，没有可撤销的。";
+            return removed > 0;
+        }
+
+        // AI 小人附近是否还有没建完的蓝图/框架（玩家取消蓝图后这里会变 false）。
+        private static bool HasPendingBlueprintsNear(Pawn pawn)
+        {
+            if (pawn == null || pawn.Map == null) return false;
+            Map map = pawn.Map;
+            IntVec3 center = pawn.Position;
+            List<Thing> blueprints = map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint);
+            for (int i = 0; i < blueprints.Count; i++)
+            {
+                Thing t = blueprints[i];
+                if (t != null && !t.Destroyed && t.Position.DistanceTo(center) <= 40f) return true;
+            }
+            List<Thing> frames = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame);
+            for (int i = 0; i < frames.Count; i++)
+            {
+                Thing t = frames[i];
+                if (t != null && !t.Destroyed && t.Position.DistanceTo(center) <= 40f) return true;
+            }
+            return false;
         }
 
         private static ThingDef ChooseBlueprintStuff(ThingDef def, Map map)
         {
             if (def == null || !def.MadeFromStuff) return null;
-            ThingDef best = null;
-            int bestCount = -1;
+            // 若玩家指定了建材，且该材料适用于此建筑、仓库里也有货，就用它。
+            ThingDef forced = ResolveForcedStuff(def, map);
+            if (forced != null) return forced;
+            // 优先用便宜、常用的建材：木头优先，其次按市场价值从低到高（缺货的跳过），
+            // 数量只作为同价位里的次要参考。只有“够用”（≥ BlueprintStuffEnough）的材料才优先；
+            // 都不够时选库存最多的，避免只有 1 根木头也选木头、导致整张蓝图缺料。
+            ThingDef wood = ThingDefOf.WoodLog;
+            List<ThingDef> candidates = new List<ThingDef>();
             foreach (ThingDef thing in DefDatabase<ThingDef>.AllDefs)
             {
-                if (thing == null || !thing.IsStuff || thing.stuffProps == null || thing.stuffProps.categories == null) continue;
-                if (def.stuffCategories != null && def.stuffCategories.Count > 0 && !thing.stuffProps.categories.Any(c => def.stuffCategories.Contains(c))) continue;
-                int count = map.resourceCounter == null ? 0 : map.resourceCounter.GetCount(thing);
-                if (count > bestCount)
-                {
-                    best = thing;
-                    bestCount = count;
-                }
+                if (!StuffFitsDef(thing, def)) continue;
+                if (StuffCount(map, thing) <= 0) continue; // 仓库里没有的就不作为候选
+                candidates.Add(thing);
             }
-            if (best == null) best = ThingDefOf.WoodLog;
-            return best;
+            if (candidates.Count == 0) return StuffFitsDef(wood, def) ? wood : GenStuff.DefaultStuffFor(def); // 兜底，后续会显示缺料
+            if (candidates.Contains(wood) && StuffCount(map, wood) >= BlueprintStuffEnough) return wood;
+            List<ThingDef> enough = candidates.Where(t => StuffCount(map, t) >= BlueprintStuffEnough).ToList();
+            if (enough.Count > 0)
+            {
+                enough.Sort((a, b) =>
+                {
+                    float va = a.BaseMarketValue;
+                    float vb = b.BaseMarketValue;
+                    if (Math.Abs(va - vb) > 0.001f) return va.CompareTo(vb); // 便宜优先
+                    return StuffCount(map, b).CompareTo(StuffCount(map, a)); // 同价时数量多的优先
+                });
+                return enough[0];
+            }
+            // 都不够：选库存最多的；同数量时便宜优先。
+            candidates.Sort((a, b) =>
+            {
+                int c = StuffCount(map, b).CompareTo(StuffCount(map, a));
+                if (c != 0) return c;
+                return a.BaseMarketValue.CompareTo(b.BaseMarketValue);
+            });
+            return candidates[0];
         }
 
         private static bool FindStarterBaseSite(Map map, IntVec3 near, int width, int height, ThingDef wall, ThingDef door, ThingDef stuff, out IntVec3 origin)

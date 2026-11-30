@@ -63,14 +63,16 @@ namespace RimCompanion
                     return true;
                 case "plan":
                 case "build_perimeter":
-                    string planMessage;
-                    if (!PlanStarterBase(out planMessage) && !string.IsNullOrEmpty(planMessage)) AddChat("系统：" + planMessage);
+                    string planMessage = null;
+                    if (!RunWithBlueprintStuff(ResolveBlueprintStuffForAction(a), () => PlanStarterBase(out planMessage))
+                        && !string.IsNullOrEmpty(planMessage)) AddChat("系统：" + planMessage);
                     return true;
                 case "preset_build":
                 case "build_room":
                 case "build":
-                    string presetMessage;
-                    if (!PlanPresetRoom(a.preset ?? a.target, out presetMessage) && !string.IsNullOrEmpty(presetMessage)) AddChat("系统：" + presetMessage);
+                    string presetMessage = null;
+                    if (!RunWithBlueprintStuff(ResolveBlueprintStuffForAction(a), () => PlanPresetRoom(a.preset ?? a.target, out presetMessage))
+                        && !string.IsNullOrEmpty(presetMessage)) AddChat("系统：" + presetMessage);
                     return true;
                 case "production_add":
                 case "production":

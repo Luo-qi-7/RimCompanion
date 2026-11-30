@@ -40,6 +40,8 @@ namespace RimCompanion
         private string autoReply;
         private BrainAction[] autoActions;
         private string autoError;
+        private float lastAutoErrorShownAt = -9999f;
+        private string lastAutoChatText;
         private int lastDangerRating = -1;
         private int nextAffectionTick;
         private bool autoTraceLogged;
@@ -273,6 +275,12 @@ namespace RimCompanion
                     if (!string.IsNullOrEmpty(autoError))
                     {
                         Log.Warning("[RimCompanion] auto brain: " + autoError);
+                        // 达到上限、密钥错误、连不上这类玩家需要知道的情况，在聊天里提示一次（10 分钟内不重复）。
+                        if (Time.realtimeSinceStartup - lastAutoErrorShownAt > 600f)
+                        {
+                            lastAutoErrorShownAt = Time.realtimeSinceStartup;
+                            AddChat("系统：自动思考失败——" + autoError);
+                        }
                         autoError = null;
                     }
                 }
@@ -282,17 +290,19 @@ namespace RimCompanion
                     int interval = Mathf.Clamp(RimCompanionMod.Settings.decisionIntervalSeconds, 10, 300) * 60;
                     nextAutoTick = tick + interval;
                     autoBusy = true;
+                    // 思考时不打断“正在进行的工作”：只有发呆/游荡这类空闲 Job 才强制停下，
+                    // 否则砍树/搬运/建造干到一半就被打断，会表现为“工作做一半跑去干别的”。
                     if (RimCompanionMod.Settings.pauseWhenThinking)
                     {
                         Pawn thinking = GetCompanion();
                         if (thinking != null && thinking.jobs != null && thinking.CurJob != null
-                            && thinking.CurJobDef != JobDefOf.Ingest && thinking.CurJobDef != JobDefOf.LayDown)
+                            && IsIdleJob(thinking.CurJobDef))
                         {
                             thinking.jobs.EndCurrentJob(JobCondition.InterruptForced, false);
                         }
                     }
                     Log.Message("[RimCompanion] auto brain request start, tick=" + tick + ", next=" + nextAutoTick);
-                    CompanionBrain.AskAsync("当前状态已经在上下文里。不要每次调用 colonist_status，也不要重复问候或刷“在身边”；只有需要精确数值时才查状态。不要主动找树砍，也不要为了显得勤快去砍木头；只有玩家明确下达采集/建造/搬运/战斗任务、出现危险或生存必需时才动手。空闲时待在附近休息或偶尔自然闲聊，不要主动跟随玩家；只有玩家明确说“跟着我/跟随我”时才执行 follow_player。如果玩家确实交代了活，直接给出实际动作并执行，不要只回复要去。", delegate(string content)
+                    CompanionBrain.AskAsync("当前状态已经在上下文里。不要每次调用 colonist_status，也不要重复问候或刷“在身边”；只有需要精确数值时才查状态。不要主动找树砍，也不要为了显得勤快去砍木头；只有玩家明确下达采集/建造/搬运/战斗任务、出现危险或生存必需时才动手。空闲时待在附近休息或偶尔自然闲聊，不要主动跟随玩家；只有玩家明确说“跟着我/跟随我”时才执行 follow_player。如果玩家确实交代了活，直接给出实际动作并执行，不要只回复要去。极重要：不要复读——如果你最近已经就同一件事（同一个计划/同一句话的意思）说过，就不要再提，除非状态发生了实质变化；不要反复汇报同一个未完成的计划，也不要连续说几句意思相同的话。", delegate(string content)
                     {
                         BrainReply reply = CompanionBrain.ParseReply(content);
                         lock (autoLock)
@@ -307,7 +317,7 @@ namespace RimCompanion
                     }, delegate(string error)
                     {
                         lock (autoLock) { autoError = error; autoBusy = false; }
-                    });
+                    }, false, true);
                 }
                 lock (autoLock)
                 {
@@ -335,8 +345,10 @@ namespace RimCompanion
                         {
                             ExecuteBrainActions(actions);
                             // 自动大脑只播报真正执行了动作的结果，避免无人操作时反复刷“晒太阳”式闲聊。
-                            if (hasRealAction)
+                            // 且抑制与上一条自动发言高度相似的内容，减少复读。
+                            if (hasRealAction && !SimilarChatLine(lastAutoChatText, reply))
                             {
+                                lastAutoChatText = reply;
                                 AddChat(companion.LabelShort + "：" + reply);
                                 ShowBubble(companion, reply);
                             }
@@ -738,6 +750,18 @@ namespace RimCompanion
         public void AddChat(string line)
         {
             if (string.IsNullOrEmpty(line)) return;
+            if (chatLines == null) chatLines = new List<string>();
+            // 轻量去重：只针对 AI/系统发言——若与最近 8 条中的任意一条高度相似，就跳过，避免 AI 反复刷同一句。
+            // 玩家自己说的话（“你：”开头）永远保留，否则连说两次“好”第二句会像没发出去。
+            if (!line.StartsWith("你："))
+            {
+                int checkStart = Mathf.Max(0, chatLines.Count - 8);
+                for (int i = checkStart; i < chatLines.Count; i++)
+                {
+                    if (chatLines[i] != null && chatLines[i].StartsWith("你：")) continue;
+                    if (SimilarChatLine(chatLines[i], line)) return;
+                }
+            }
             chatLines.Add(line);
             while (chatLines.Count > 80) chatLines.RemoveAt(0);
         }
@@ -863,7 +887,7 @@ namespace RimCompanion
                 int start = Math.Max(0, comp.memories.Count - 3);
                 for (int i = start; i < comp.memories.Count; i++) sb.AppendLine("- " + comp.memories[i]);
             }
-            string recent = BuildRecentChatText(8);
+            string recent = BuildRecentChatText(12);
             if (!string.IsNullOrEmpty(recent)) sb.AppendLine("最近聊天：\n" + recent);
             return sb.ToString();
         }
@@ -885,13 +909,19 @@ namespace RimCompanion
             if (comp == null || comp.chatLines == null || comp.chatLines.Count == 0) return "";
             StringBuilder sb = new StringBuilder();
             int start = Math.Max(0, comp.chatLines.Count - maxLines);
-            string previous = null;
+            List<string> included = new List<string>();
             for (int i = start; i < comp.chatLines.Count; i++)
             {
                 string line = comp.chatLines[i];
-                if (string.IsNullOrEmpty(line) || line == previous) continue;
+                if (string.IsNullOrEmpty(line)) continue;
+                bool dup = false;
+                for (int j = 0; j < included.Count; j++)
+                {
+                    if (SimilarChatLine(included[j], line)) { dup = true; break; }
+                }
+                if (dup) continue;
                 sb.AppendLine("- " + line);
-                previous = line;
+                included.Add(line);
             }
             return sb.ToString();
         }
@@ -974,16 +1004,35 @@ namespace RimCompanion
             }
         }
 
+        // “撤销/撤回/取消 + 蓝图/刚才”这类说法才算撤销，单独一个“取消”不算（避免误伤“取消跟随”等）。
+        private static bool IsUndoBlueprintCommand(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            bool verb = ContainsAny(text, "撤销", "撤回", "取消", "删掉", "删除", "不要了", "拆掉");
+            bool target = ContainsAny(text, "蓝图", "刚才", "刚刚", "上一次", "上次");
+            return verb && target;
+        }
+
         public bool ExecuteDirectCommand(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
             Pawn companion = GetCompanion();
             if (companion == null || !companion.Spawned) return false;
+            if (IsUndoBlueprintCommand(text))
+            {
+                string undoMessage;
+                UndoLastBlueprints(out undoMessage);
+                ShowBubble(companion, undoMessage);
+                AddChat("系统：" + undoMessage);
+                return true;
+            }
             string presetName = MatchPresetName(text);
+            // 若这句话里点明了建材，拍蓝图时就用它（RunWithBlueprintStuff 保证用完一定清空）。
+            string stuffName = ResolveBlueprintStuffName(text);
             if (!string.IsNullOrEmpty(presetName))
             {
-                string presetMessage;
-                PlanPresetRoom(presetName, out presetMessage);
+                string presetMessage = null;
+                RunWithBlueprintStuff(stuffName, () => PlanPresetRoom(presetName, out presetMessage));
                 if (!string.IsNullOrEmpty(presetMessage)) ShowBubble(companion, presetMessage);
                 return true;
             }
@@ -1019,8 +1068,8 @@ namespace RimCompanion
                              text.Contains("盖房") || text.Contains("建家") || text.Contains("建屋") || text.Contains("造房");
             if (wantsBase)
             {
-                string planMessage;
-                PlanStarterBase(out planMessage);
+                string planMessage = null;
+                RunWithBlueprintStuff(stuffName, () => PlanStarterBase(out planMessage));
                 if (!string.IsNullOrEmpty(planMessage)) ShowBubble(companion, planMessage);
                 return true;
             }
@@ -1086,6 +1135,61 @@ namespace RimCompanion
             return false;
         }
 
+        private static string ResolveBlueprintStuffForAction(BrainAction a)
+        {
+            if (a == null) return null;
+            if (!string.IsNullOrEmpty(a.stuff))
+            {
+                // AI 的 stuff 字段按提示词常写成单字（木/钢/石），这里先精确匹配短写法。
+                string shortName = ResolveShortStuffToken(a.stuff.Trim());
+                if (!string.IsNullOrEmpty(shortName)) return shortName;
+                string s = ResolveBlueprintStuffName(a.stuff);
+                if (!string.IsNullOrEmpty(s)) return s;
+                // 也允许直接给 defName
+                if (DefDatabase<ThingDef>.GetNamedSilentFail(a.stuff) != null) return a.stuff;
+            }
+            return null;
+        }
+
+        // 给 AI 派发“工作类”指令：允许打断之前的工作（旧 Job）。
+        // 但如果正在吃饭/睡觉/救援/治疗则保护、不打断（这些优先级更高）。
+        // 为了确保真的能切换，先显式结束当前 Job，再接受新 Job（避免轮到站岗/等待等旧 Job 卡住）。
+        // 注意：TryTakeOrderedJob 的第三个参数是 requestQueueing（是否“排队”），不是 canOverride。
+        //   requestQueueing=false → 立刻执行（打断当前 Job）；true → 排到当前 Job 之后。
+        // 所以：正在做受保护的事（吃饭/睡觉/治疗/救援/逃跑/灭火/战斗）时把新工作排队，做完再干；
+        //       其余情况立刻切换到新工作。
+        private static void TakeWorkJob(Pawn pawn, Job job)
+        {
+            if (pawn == null || job == null || pawn.jobs == null) return;
+            bool protectedJob = IsProtectedJob(pawn);
+            if (protectedJob)
+            {
+                pawn.jobs.TryTakeOrderedJob(job, JobTag.Misc, requestQueueing: true);
+                return;
+            }
+            if (pawn.CurJob != null && !pawn.Drafted)
+            {
+                pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, false);
+            }
+            pawn.jobs.TryTakeOrderedJob(job, JobTag.Misc, requestQueueing: false);
+        }
+
+        // 当前是否在做不该被普通工作指令打断的事。
+        private static bool IsProtectedJob(Pawn pawn)
+        {
+            if (pawn == null) return false;
+            if (pawn.Downed || pawn.InMentalState) return true;
+            JobDef cur = pawn.CurJobDef;
+            if (cur == null) return false;
+            return cur == JobDefOf.Ingest || cur == JobDefOf.LayDown
+                || cur == JobDefOf.TendPatient || cur == JobDefOf.Rescue
+                || cur == JobDefOf.Wait_Asleep || cur == JobDefOf.Wait_Downed
+                || cur == JobDefOf.Flee || cur == JobDefOf.FleeAndCower
+                || cur == JobDefOf.BeatFire || cur == JobDefOf.ExtinguishSelf
+                || cur == JobDefOf.AttackMelee || cur == JobDefOf.AttackStatic
+                || cur == JobDefOf.Vomit;
+        }
+
         public void ExecuteBrainActions(BrainAction[] actions)
         {
             if (actions == null || actions.Length == 0) return;
@@ -1109,11 +1213,11 @@ namespace RimCompanion
                             {
                                 followProtagonistId = leader.thingIDNumber;
                                 followUntilTick = Find.TickManager.TicksGame + 1800;
-                                companion.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, CellFinder.RandomClosewalkCellNear(leader.Position, leader.Map, 2)), JobTag.Misc, false);
+                                TakeWorkJob(companion, JobMaker.MakeJob(JobDefOf.Goto, CellFinder.RandomClosewalkCellNear(leader.Position, leader.Map, 2)));
                             }
                             break;
                         case "move_to":
-                            companion.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, new IntVec3(a.x, 0, a.z)), JobTag.Misc, false);
+                            TakeWorkJob(companion, JobMaker.MakeJob(JobDefOf.Goto, new IntVec3(a.x, 0, a.z)));
                             break;
                         case "chop_nearest_tree":
                             DesignateNearestPlant(companion, true, DesignationDefOf.CutPlant);
@@ -1132,7 +1236,7 @@ namespace RimCompanion
                                 Job tend = med != null
                                     ? JobMaker.MakeJob(JobDefOf.TendPatient, patient, med)
                                     : JobMaker.MakeJob(JobDefOf.TendPatient, patient);
-                                companion.jobs.TryTakeOrderedJob(tend, JobTag.Misc, false);
+                                TakeWorkJob(companion, tend);
                             }
                             break;
                         case "rescue_player":
@@ -1160,10 +1264,18 @@ namespace RimCompanion
                         case "attack_all":
                             AttackNearestEnemy(companion);
                             break;
+                        case "undo_blueprints":
+                        {
+                            string undoMessage;
+                            UndoLastBlueprints(out undoMessage);
+                            AddChat("系统：" + undoMessage);
+                            break;
+                        }
                         case "plan_starter_base":
                         {
-                            string planMessage;
-                            if (!PlanStarterBase(out planMessage) && !string.IsNullOrEmpty(planMessage))
+                            string planMessage = null;
+                            if (!RunWithBlueprintStuff(ResolveBlueprintStuffForAction(a), () => PlanStarterBase(out planMessage))
+                                && !string.IsNullOrEmpty(planMessage))
                             {
                                 ShowBubble(companion, planMessage);
                                 AddChat("系统：" + planMessage);
@@ -1172,8 +1284,9 @@ namespace RimCompanion
                         }
                         case "plan_preset_room":
                         {
-                            string presetMessage;
-                            if (!PlanPresetRoom(a.preset, out presetMessage) && !string.IsNullOrEmpty(presetMessage))
+                            string presetMessage = null;
+                            if (!RunWithBlueprintStuff(ResolveBlueprintStuffForAction(a), () => PlanPresetRoom(a.preset, out presetMessage))
+                                && !string.IsNullOrEmpty(presetMessage))
                             {
                                 ShowBubble(companion, presetMessage);
                                 AddChat("系统：" + presetMessage);
@@ -1213,7 +1326,7 @@ namespace RimCompanion
                 {
                     pawn.Map.designationManager.AddDesignation(new Designation(best, def));
                 }
-                pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(tree ? JobDefOf.CutPlant : JobDefOf.Harvest, best), JobTag.Misc, false);
+                TakeWorkJob(pawn, JobMaker.MakeJob(tree ? JobDefOf.CutPlant : JobDefOf.Harvest, best));
                 return true;
             }
             return false;

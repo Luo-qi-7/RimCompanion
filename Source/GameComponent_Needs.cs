@@ -208,7 +208,9 @@ namespace RimCompanion
             if (!StoreUtility.TryFindBestBetterStoreCellFor(best, pawn, pawn.Map, StoragePriority.Unstored, Faction.OfPlayer, out storeCell, true)) return false;
             Job job = JobMaker.MakeJob(JobDefOf.HaulToCell, best, storeCell);
             job.count = Math.Max(1, Math.Min(best.stackCount, pawn.carryTracker.MaxStackSpaceEver(best.def)));
-            if (!pawn.jobs.TryTakeOrderedJob(job, JobTag.Misc, false)) return false;
+            JobDef before = pawn.CurJobDef;
+            TakeWorkJob(pawn, job);
+            if (pawn.CurJobDef == before && pawn.CurJobDef != JobDefOf.HaulToCell) return false;
             ShowBubble(pawn, "先把这些东西收进仓库。");
             return true;
         }

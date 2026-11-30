@@ -81,8 +81,37 @@ namespace RimCompanion
             }
             else
             {
-                DeliverWhim(companion, LocalWhims[Rand.Range(0, LocalWhims.Length)]);
+                DeliverWhim(companion, PickLocalWhim());
             }
+        }
+
+        // 从本地台词里挑一句，避开最近说过的，减少重复。
+        private string PickLocalWhim()
+        {
+            System.Collections.Generic.List<string> available = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < LocalWhims.Length; i++)
+            {
+                string line = LocalWhims[i];
+                bool recent = false;
+                if (whimHistory != null)
+                {
+                    for (int j = 0; j < whimHistory.Count; j++)
+                    {
+                        if (whimHistory[j] == line) { recent = true; break; }
+                    }
+                }
+                if (!recent) available.Add(line);
+            }
+            if (available.Count == 0)
+            {
+                // 全部都说过了，退回全体，但仍避免与上一条相同。
+                string last = whimHistory != null && whimHistory.Count > 0 ? whimHistory[whimHistory.Count - 1] : null;
+                available.Clear();
+                for (int i = 0; i < LocalWhims.Length; i++)
+                    if (LocalWhims[i] != last) available.Add(LocalWhims[i]);
+                if (available.Count == 0) return LocalWhims[Rand.Range(0, LocalWhims.Length)];
+            }
+            return available[Rand.Range(0, available.Count)];
         }
 
         private void StartModelWhim()
@@ -109,7 +138,7 @@ namespace RimCompanion
                     whimError = error;
                     whimBusy = false;
                 }
-            });
+            }, false, true);
         }
 
         private void DeliverWhim(Pawn companion, string text)

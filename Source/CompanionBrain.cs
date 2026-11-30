@@ -19,6 +19,7 @@ namespace RimCompanion
         public string target;
         public string action;
         public string preset;
+        public string stuff;
         public string need;
         public float amount;
         public int durationDays;
@@ -68,7 +69,8 @@ namespace RimCompanion
             sb.AppendLine("当前场景（只作背景，不要逐条汇报，也不要照抄）：");
             sb.AppendLine(GameComponent_Companion.BuildChatStateText());
             sb.AppendLine();
-            sb.AppendLine("聊天规则：像和熟人发微信，先接住主角刚说的那句话；可以接梗、吐槽、撒娇、反问，但不要客服腔、不要每句都汇报状态、不要提工具名/数值/系统字段。回答 1-3 句，尽量具体、带一点自己的情绪，不要重复最近说过的话。");
+            sb.AppendLine("聊天规则：像和熟人发微信，先接住主角刚说的那句话；可以接梗、吐槽、撒娇、反问，但不要客服腔、不要每句都汇报状态、不要提工具名/数值/系统字段。回答 1-3 句，尽量具体、带一点自己的情绪。");
+            sb.AppendLine("绝对不要重复：不要复述你上一条说过的内容，不要用固定句式或口头禅反复开场；如果这和最近几条听起来差不多，就换一个角度、换一种说法，或者说点新的具体细节。");
             sb.AppendLine("只有主角明确让你做事时才返回动作；日常闲聊返回空 actions。不要假装已经做完，没执行就别说“我去了”。");
             sb.AppendLine("返回纯 JSON：{\"reply\":\"...\",\"actions\":[{\"tool\":\"...\",...}]}");
             sb.AppendLine("常用动作：follow_player、move_to、chop_nearest_tree、harvest_nearest_berry、haul_nearest、plan_starter_base、plan_preset_room、treat_player、rescue_player、attack_all、add_mood、say。其他殖民地工具在你确定要做时也可用，但不要把它们写进普通聊天。");
@@ -105,8 +107,9 @@ namespace RimCompanion
             sb.AppendLine("- {\"tool\":\"move_to\",\"x\":123,\"z\":124}：走到地图坐标。");
             sb.AppendLine("- {\"tool\":\"chop_nearest_tree\"}：标记最近的树砍伐。");
             sb.AppendLine("- {\"tool\":\"harvest_nearest_berry\"}：标记最近的成熟植物采集。");
-            sb.AppendLine("- {\"tool\":\"plan_starter_base\"}：按玩家设置里的“基地默认蓝图”拍基地；设为自动轮换时会依次换用不同房间预设，不再每次都是同一套 11×9 小屋。");
-            sb.AppendLine("- {\"tool\":\"plan_preset_room\",\"preset\":\"预设名\"}：按房间预设拍完整蓝图。可用预设：" + string.Join("、", GameComponent_Companion.GetPresetNames().ToArray()));
+            sb.AppendLine("- {\"tool\":\"plan_starter_base\",\"stuff\":\"木/钢/石/玻璃(可选)\"}：按玩家设置里的“基地默认蓝图”拍基地；不填 stuff 时自动挑最省的建材（默认木头）。玩家说“用木头/石砖/钢铁建”时要把对应材料填进 stuff。");
+            sb.AppendLine("- {\"tool\":\"plan_preset_room\",\"preset\":\"预设名\",\"stuff\":\"木/钢/石/玻璃(可选)\"}：按房间预设拍完整蓝图。可用预设：" + string.Join("、", GameComponent_Companion.GetPresetNames().ToArray()));
+            sb.AppendLine("- {\"tool\":\"undo_blueprints\"}：撤销你最近一次拍下的那批蓝图（没开工的删掉，开工的框架取消并退还材料）。玩家说“撤销/不要刚才那个蓝图”时用。");
             if (s.allowColonyTools)
             {
                 sb.AppendLine("- {\"tool\":\"set_work_priority\",\"target\":\"工作类型\",\"amount\":1-4}：设置 AI 小人的工作优先级；4 最高、1 最低、0 关闭。");
@@ -165,7 +168,114 @@ namespace RimCompanion
             return sb.ToString();
         }
 
-        public static void AskAsync(string message, Action<string> onContent, Action<string> onError, bool chatMode = false)
+        // 自动调用（自动大脑、奇思妙想）的滑动窗口计数：最近一小时内的调用时间点。
+        private static readonly Queue<DateTime> autoCallTimes = new Queue<DateTime>();
+        private static readonly object autoCallLock = new object();
+        private static DateTime lastLimitWarning = DateTime.MinValue;
+
+        // 返回 true 表示允许这次自动调用（并计数）。玩家主动聊天不走这里，永远放行。
+        private static bool TryConsumeAutoCall(CompanionSettings s, out bool shouldWarn)
+        {
+            shouldWarn = false;
+            int limit = s == null ? 0 : s.maxAutoCallsPerHour;
+            if (limit <= 0) return true; // 0 = 不限制
+            DateTime now = DateTime.UtcNow;
+            lock (autoCallLock)
+            {
+                while (autoCallTimes.Count > 0 && (now - autoCallTimes.Peek()).TotalHours >= 1.0) autoCallTimes.Dequeue();
+                if (autoCallTimes.Count >= limit)
+                {
+                    if ((now - lastLimitWarning).TotalMinutes >= 10)
+                    {
+                        lastLimitWarning = now;
+                        shouldWarn = true;
+                    }
+                    return false;
+                }
+                autoCallTimes.Enqueue(now);
+                return true;
+            }
+        }
+
+        public static int AutoCallsInLastHour()
+        {
+            DateTime now = DateTime.UtcNow;
+            lock (autoCallLock)
+            {
+                while (autoCallTimes.Count > 0 && (now - autoCallTimes.Peek()).TotalHours >= 1.0) autoCallTimes.Dequeue();
+                return autoCallTimes.Count;
+            }
+        }
+
+        // 把 API Key 在任何要显示/写日志的文字里打码。
+        public static string MaskSecret(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            CompanionSettings s = RimCompanionMod.Settings;
+            string key = s == null ? null : s.apiKey;
+            if (!string.IsNullOrEmpty(key) && key.Length >= 6) text = text.Replace(key, MaskKey(key));
+            return text;
+        }
+
+        public static string MaskKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            if (key.Length <= 8) return new string('*', key.Length);
+            return key.Substring(0, 3) + new string('*', Math.Min(12, key.Length - 7)) + key.Substring(key.Length - 4);
+        }
+
+        // 把网络异常翻译成玩家看得懂的话。
+        private static string FriendlyError(Exception ex)
+        {
+            WebException we = ex as WebException;
+            if (we != null)
+            {
+                HttpWebResponse resp = we.Response as HttpWebResponse;
+                if (resp != null)
+                {
+                    int code = (int)resp.StatusCode;
+                    string detail = "";
+                    try
+                    {
+                        using (StreamReader r = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            detail = r.ReadToEnd();
+                        }
+                    }
+                    catch { }
+                    if (detail.Length > 200) detail = detail.Substring(0, 200);
+                    detail = MaskSecret(detail);
+                    if (code == 401 || code == 403) return "接口密钥不对或没有权限（" + code + "）。请检查设置里的 API Key。";
+                    if (code == 404) return "接口地址或模型名不对（404）。地址要填到 /v1 为止。" + (detail.Length > 0 ? " " + detail : "");
+                    if (code == 429) return "请求太频繁或额度用完了（429），稍后再试。";
+                    if (code >= 500) return "服务商那边出错了（" + code + "），稍后再试。";
+                    return "接口返回错误 " + code + "：" + detail;
+                }
+                if (we.Status == WebExceptionStatus.Timeout) return "接口超时（30 秒没有回应），网络慢或服务器忙。";
+                if (we.Status == WebExceptionStatus.ConnectFailure) return "连不上接口地址，请确认地址正确、本机网关已启动。";
+                if (we.Status == WebExceptionStatus.NameResolutionFailure) return "找不到接口域名，请检查网络或地址拼写。";
+            }
+            return "接口连接失败：" + MaskSecret(ex.Message);
+        }
+
+        // 超时、连不上、429、5xx 这类临时问题值得重试一次；密钥错、地址错重试也没用。
+        private static bool IsRetryable(Exception ex)
+        {
+            WebException we = ex as WebException;
+            if (we == null) return false;
+            HttpWebResponse resp = we.Response as HttpWebResponse;
+            if (resp != null)
+            {
+                int code = (int)resp.StatusCode;
+                return code == 429 || code >= 500;
+            }
+            return we.Status == WebExceptionStatus.Timeout || we.Status == WebExceptionStatus.ConnectFailure
+                || we.Status == WebExceptionStatus.ConnectionClosed || we.Status == WebExceptionStatus.ReceiveFailure
+                || we.Status == WebExceptionStatus.SendFailure;
+        }
+
+        // automatic=true：自动大脑/奇思妙想这类无人触发的调用，受“每小时自动调用上限”约束。
+        public static void AskAsync(string message, Action<string> onContent, Action<string> onError, bool chatMode = false, bool automatic = false)
         {
             CompanionSettings s = RimCompanionMod.Settings;
             if (s == null || string.IsNullOrEmpty(s.apiBaseUrl) || string.IsNullOrEmpty(s.apiModel))
@@ -173,11 +283,58 @@ namespace RimCompanion
                 if (onError != null) onError("接口地址或模型名未填写。");
                 return;
             }
+            if (automatic)
+            {
+                bool warn;
+                if (!TryConsumeAutoCall(s, out warn))
+                {
+                    // 静默跳过；每 10 分钟最多提示一次，免得刷屏。
+                    if (onError != null) onError(warn ? "本小时自动调用已达上限（" + s.maxAutoCallsPerHour + " 次），先歇一会儿。可在设置里调整。" : null);
+                    return;
+                }
+            }
             string url = s.apiBaseUrl.TrimEnd('/') + "/chat/completions";
             string body = BuildRequestBody(message, s, chatMode);
             Thread thread = new Thread(delegate()
             {
-                try
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        string content = SendOnce(url, body, s);
+                        if (content == null) return; // SendOnce 已经报告了格式错误
+                        if (onContent != null) onContent(content);
+                        return;
+                    }
+                    catch (BadReplyException bad)
+                    {
+                        if (onError != null) onError(bad.Message);
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (attempt == 0 && IsRetryable(ex))
+                        {
+                            Thread.Sleep(1500);
+                            continue;
+                        }
+                        if (onError != null) onError(FriendlyError(ex));
+                        return;
+                    }
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private class BadReplyException : Exception
+        {
+            public BadReplyException(string message) : base(message) { }
+        }
+
+        private static string SendOnce(string url, string body, CompanionSettings s)
+        {
+            {
                 {
                     ServicePointManager.Expect100Continue = false;
                     byte[] payload = Encoding.UTF8.GetBytes(body);
@@ -203,19 +360,10 @@ namespace RimCompanion
                     }
                     string content = ExtractContent(raw);
                     if (string.IsNullOrEmpty(content))
-                    {
-                        if (onError != null) onError("接口返回格式不正确：" + (raw.Length > 300 ? raw.Substring(0, 300) : raw));
-                        return;
-                    }
-                    if (onContent != null) onContent(content);
+                        throw new BadReplyException("接口返回格式不正确：" + MaskSecret(raw.Length > 300 ? raw.Substring(0, 300) : raw));
+                    return content;
                 }
-                catch (Exception ex)
-                {
-                    if (onError != null) onError("接口连接失败：" + ex.Message);
-                }
-            });
-            thread.IsBackground = true;
-            thread.Start();
+            }
         }
 
         private static string BuildRequestBody(string message, CompanionSettings s, bool chatMode)
@@ -308,6 +456,7 @@ namespace RimCompanion
                         a.need = ReadJsonString(obj, "need");
                         a.care = ReadJsonString(obj, "care");
                         a.preset = ReadJsonString(obj, "preset");
+                        a.stuff = ReadJsonString(obj, "stuff");
                         a.amount = ReadJsonFloat(obj, "amount");
                         a.x = (int)ReadJsonFloat(obj, "x");
                         a.z = (int)ReadJsonFloat(obj, "z");

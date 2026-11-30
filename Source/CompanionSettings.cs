@@ -34,6 +34,7 @@ namespace RimCompanion
         public string aiMarkerText = "伴";
         public string aiMarkerColor = "#4FC3F7";
         public string basePresetName = "自动轮换";
+        public int maxAutoCallsPerHour = 60; // 自动大脑+奇思妙想每小时最多调用几次，0 = 不限制；玩家主动聊天不受限
 
         public override void ExposeData()
         {
@@ -62,6 +63,7 @@ namespace RimCompanion
             Scribe_Values.Look(ref aiMarkerText, "aiMarkerText", "伴");
             Scribe_Values.Look(ref aiMarkerColor, "aiMarkerColor", "#4FC3F7");
             Scribe_Values.Look(ref basePresetName, "basePresetName", "自动轮换");
+            Scribe_Values.Look(ref maxAutoCallsPerHour, "maxAutoCallsPerHour", 60);
         }
     }
 }

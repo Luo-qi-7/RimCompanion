@@ -15,7 +15,7 @@ namespace RimCompanion
         private string input = "";
         private Vector2 scroll = Vector2.zero;
         private bool inputFocused;
-        private bool keepInputFocus = true;
+        private bool keepInputFocus = false;
         private bool scrollToBottom = true;
         private int lastChatCount = -1;
         private bool waiting;
@@ -34,7 +34,8 @@ namespace RimCompanion
             closeOnAccept = false;
             absorbInputAroundWindow = false;
             preventCameraMotion = false;
-            focusWhenOpened = true;
+            // 默认不抢键盘/输入法焦点：开窗只显示，用户主动点输入框才进入中文输入。
+            focusWhenOpened = false;
             resizeable = true;
             draggable = true;
             onlyOneOfTypeAllowed = true;
@@ -45,12 +46,31 @@ namespace RimCompanion
             get { return new Vector2(620f, 420f); }
         }
 
+        // 窗口关闭/隐藏时彻底释放键盘与输入法，避免 IME 卡住“抢键”。
+        public override void PostClose()
+        {
+            base.PostClose();
+            ReleaseInputFocus();
+        }
+
+        public override void OnAcceptKeyPressed()
+        {
+            // 不因回车直接关闭窗口；回车用于发送。
+        }
+
         public override void DoWindowContents(Rect inRect)
         {
             GameFont oldFont = Text.Font;
             Text.Font = GameFont.Small;
             try
             {
+                // 用 RimWorld 自带的 Mouse.IsOver 判断鼠标是否在聊天窗口内（与 widget 同一 GUI 坐标，无需换算）。
+                // 本帧按了鼠标 且 鼠标不在窗口内 => 用户点了窗口外 => 释放焦点+关输入法；否则（打字/点窗口内）不释放。
+                try
+                {
+                    if (Input.GetMouseButtonDown(0) && !Mouse.IsOver(inRect)) ReleaseInputFocus();
+                }
+                catch { }
                 HandleChatEnterKey();
                 Widgets.DrawBoxSolid(inRect, new Color(0.04f, 0.06f, 0.08f, 0.58f));
                 GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
@@ -70,6 +90,8 @@ namespace RimCompanion
                 GUI.SetNextControlName(InputControlName);
                 input = Widgets.TextField(new Rect(8f, y, inRect.width - 110f, 30f), input ?? "");
                 inputFocused = GUI.GetNameOfFocusedControl() == InputControlName;
+                // 只有输入框真正获得焦点时才开启输入法；否则关闭 IME，避免聊天窗一直“抢键”。
+                try { Input.imeCompositionMode = inputFocused ? IMECompositionMode.Auto : IMECompositionMode.Off; } catch { }
                 if (Widgets.ButtonText(new Rect(inRect.width - 96f, y, 88f, 30f), waiting ? "等待..." : "发送") && !waiting)
                 {
                     SendChat(input);
@@ -121,6 +143,7 @@ namespace RimCompanion
             inputFocused = false;
             GUI.FocusControl(null);
             GUIUtility.keyboardControl = 0;
+            try { Input.imeCompositionMode = IMECompositionMode.Off; } catch { }
         }
 
         private void DrawChat(Rect rect, GameComponent_Companion comp)

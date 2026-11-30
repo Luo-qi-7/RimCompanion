@@ -11,6 +11,7 @@ namespace RimCompanion
         public static CompanionSettings Settings;
         public static Vector2 SettingsScroll = Vector2.zero;
         public static int SettingsTab = 0;
+        public static bool ShowApiKey = false;
 
         public RimCompanionMod(ModContentPack content) : base(content)
         {
@@ -60,7 +61,7 @@ namespace RimCompanion
                 SettingsTab = 1;
 
             Rect scrollRect = new Rect(0f, 38f, inRect.width, inRect.height - 38f);
-            Rect view = new Rect(0f, 0f, inRect.width - 22f, SettingsTab == 0 ? 900f : 820f);
+            Rect view = new Rect(0f, 0f, inRect.width - 22f, SettingsTab == 0 ? 960f : 820f);
             Widgets.BeginScrollView(scrollRect, ref SettingsScroll, view);
             float y = 0f;
             if (SettingsTab == 0) DrawBasicTab(view, ref y);
@@ -122,6 +123,13 @@ namespace RimCompanion
             float decisionInterval = Settings.decisionIntervalSeconds;
             decisionInterval = Widgets.HorizontalSlider(new Rect(0f, y, view.width, 24f), decisionInterval, 10f, 300f, true, null, "10秒", "300秒");
             Settings.decisionIntervalSeconds = Mathf.RoundToInt(decisionInterval);
+            y += 32f;
+            string limitLabel = Settings.maxAutoCallsPerHour <= 0 ? "不限制" : Settings.maxAutoCallsPerHour + " 次";
+            Widgets.Label(new Rect(0f, y, view.width, 24f), "每小时自动调用上限：" + limitLabel + "（本小时已用 " + CompanionBrain.AutoCallsInLastHour() + " 次；只限自动思考和奇思妙想，你主动聊天不受限）");
+            y += 26f;
+            float callLimit = Settings.maxAutoCallsPerHour;
+            callLimit = Widgets.HorizontalSlider(new Rect(0f, y, view.width, 24f), callLimit, 0f, 300f, true, null, "不限制", "300次");
+            Settings.maxAutoCallsPerHour = Mathf.RoundToInt(callLimit / 10f) * 10;
             y += 32f;
             Widgets.CheckboxLabeled(new Rect(0f, y, view.width, 26f), "思考时暂停当前动作（避免边想边乱跑）", ref Settings.pauseWhenThinking);
             y += 32f;
@@ -225,7 +233,14 @@ namespace RimCompanion
 
             Widgets.Label(new Rect(0f, y, view.width, 24f), "接口密钥（只保存在本机，不会上传）");
             y += 28f;
-            Settings.apiKey = Widgets.TextField(new Rect(0f, y, view.width, 30f), Settings.apiKey ?? "");
+            // 默认打码显示，点“显示”才露出明文，避免截图/直播时泄露。
+            Rect keyRect = new Rect(0f, y, view.width - 90f, 30f);
+            if (ShowApiKey)
+                Settings.apiKey = Widgets.TextField(keyRect, Settings.apiKey ?? "");
+            else
+                Settings.apiKey = GUI.PasswordField(keyRect, Settings.apiKey ?? "", '*');
+            if (Widgets.ButtonText(new Rect(view.width - 84f, y, 84f, 30f), ShowApiKey ? "隐藏" : "显示"))
+                ShowApiKey = !ShowApiKey;
             y += 34f;
             Widgets.Label(new Rect(0f, y, view.width, 24f), "服务商控制台生成的 API Key。本机 http://127.0.0.1:3425/v1 通常不用填。");
             y += 42f;
