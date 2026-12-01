@@ -17,7 +17,25 @@ namespace RimCompanion
             "我有点想把床挪到窗边，早上能看见光。",
             "今天要不要在门边摆一盆花？看起来会开心一点。",
             "我刚刚发呆了一会儿，脑子里在编一个只有我知道的小故事。",
-            "要是下雨的话，我想坐在屋檐下听一会儿。"
+            "要是下雨的话，我想坐在屋檐下听一会儿。",
+            "你说，天上的云走得那么快，它们要去哪啊？",
+            "我数了数我们囤的药，好像还能再撑一阵。",
+            "刚才有只虫爬过我的手，痒痒的，吓我一跳。",
+            "要是能养只猫就好了，毛茸茸的那种。",
+            "我在想，等我手艺练好了，给你做件像样的衣服。",
+            "今天看到远处的山，突然很想爬上去看看。",
+            "有点想听歌，可惜我不会唱。",
+            "我给自己编了个小名，就叫……算了，有点害羞。",
+            "话说回来，你喜欢什么颜色的花？",
+            "我把石头堆成了个小塔，风一吹就倒了，气死。",
+            "要是晚上有萤火虫就好了，一闪一闪的。",
+            "我刚刚好像把两只袜子穿反了，怪不得怪怪的。",
+            "你说人为什么要睡觉啊，睡着了就什么都错过了。",
+            "我在偷偷练习怎么夸人，免得哪天嘴笨说不出好听的。",
+            "有时候觉得，能在这儿待着，就挺好的。",
+            "要是明天出太阳，我们把被子拿出去晒晒吧。",
+            "我刚想到一个笑话，可是讲到一半自己先笑了。",
+            "你累的时候会想什么？我大概会想晚饭吃什么。"
         };
 
         private readonly object whimLock = new object();
@@ -81,9 +99,46 @@ namespace RimCompanion
             }
             else
             {
-                DeliverWhim(companion, PickLocalWhim());
+                // 有心愿进行中时，偶尔把心愿念叨一句（轻量台词），其余仍走原台词。
+                string wishLine = CurrentWishLine();
+                if (wishLine != null && Rand.Range(0, 100) < 50)
+                    DeliverWhim(companion, wishLine);
+                else
+                    DeliverWhim(companion, PickContextWhim(companion));
             }
         }
+
+        // 先按天气/时间试着说一句应景的，说得不重复就用；否则退回本地台词池。
+        private string PickContextWhim(Pawn companion)
+        {
+            int tick = Find.TickManager == null ? 0 : Find.TickManager.TicksGame;
+            if (tick - lastContextWhimTick > 6000)
+            {
+                string key = null;
+                Map map = companion == null ? null : companion.Map;
+                if (map != null && map.weatherManager != null)
+                {
+                    string w = map.weatherManager.curWeather == null ? "" : map.weatherManager.curWeather.defName;
+                    if (w != null && (w.Contains("Rain") || w.Contains("Rainy"))) key = "rain";
+                    else if (w != null && (w.Contains("Snow") || w.Contains("Fog"))) key = "cold";
+                    else if (w != null && (w.Contains("Heat") || w.Contains("Dry"))) key = "hot";
+                }
+                if (key == null && map != null)
+                {
+                    float hour = GenLocalDate.HourFloat(map);
+                    if (hour < 6f || hour >= 22f) key = Rand.Range(0, 100) < 50 ? "night" : null;
+                    else if (hour >= 6f && hour < 8f) key = "dawn";
+                }
+                if (key != null && CompanionLines.Has(key))
+                {
+                    lastContextWhimTick = tick;
+                    return CompanionLines.Pick(key);
+                }
+            }
+            return PickLocalWhim();
+        }
+
+        private int lastContextWhimTick = 0;
 
         // 从本地台词里挑一句，避开最近说过的，减少重复。
         private string PickLocalWhim()

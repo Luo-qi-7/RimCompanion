@@ -199,7 +199,7 @@ namespace RimCompanion
                         }
                         pendingActions = null;
                         pendingSkipActions = false;
-                        comp.AddChat((RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + "：" + pendingReply);
+                        comp.AddChat((RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + (comp.ProtagonistIsGone ? "（自言自语）" : "") + "：" + pendingReply);
                         comp.ShowBubble(comp.GetCompanion(), pendingReply);
                     }
                     pendingReply = null;
@@ -219,13 +219,24 @@ namespace RimCompanion
             if (string.IsNullOrEmpty(text) || text.Trim().Length == 0) return;
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             if (comp == null) return;
-            if (comp.GetCompanion() == null || comp.GetProtagonist() == null)
+            Pawn compPawn = comp.GetCompanion();
+            Pawn protagonist = comp.GetProtagonist();
+            // 主角已死：她仍可自言自语，放行，不弹“找不到主角”。
+            bool ghost = comp.ProtagonistIsGone;
+            if (compPawn == null)
             {
-                comp.AddChat("系统：请先在设置页选择 AI 小人和主角，再点「立即绑定」。");
+                comp.AddChat("系统：还没完成绑定——请到设置页选好 AI 小人再点「立即绑定」。");
+                return;
+            }
+            if (protagonist == null && !ghost)
+            {
+                comp.AddChat("系统：AI 小人在，但主角没找到。请到设置页选好主角再点「立即绑定」。");
                 return;
             }
             comp.AddChat("你：" + text);
             bool directHandled = comp.ExecuteDirectCommand(text);
+            // 主角已死时：她可以继续陪着说话，但只是“自言自语”，不执行任何动作。
+            if (ghost) directHandled = true; // 吞掉动作执行，只保留话语
             waiting = true;
             CompanionBrain.AskChatAsync(text, delegate(string content)
             {
@@ -235,8 +246,8 @@ namespace RimCompanion
                     if (reply != null && !string.IsNullOrEmpty(reply.reply))
                     {
                         pendingReply = reply.reply;
-                        pendingActions = reply.actions;
-                        pendingSkipActions = directHandled;
+                        pendingActions = ghost ? null : reply.actions;
+                        pendingSkipActions = ghost ? true : directHandled;
                     }
                     else
                     {

@@ -47,6 +47,9 @@ namespace RimCompanion
         private bool autoTraceLogged;
         private int lastAutoRescueTick;
         private bool protagonistDeathHandled;
+        // 是否已经做过“主角死亡”的告别（与 protagonistDeathHandled 分开：后者表示永不再认回原主角，
+        // 前者只表示告别文字已出，便于尸体下葬后仍能继续跑埋葬逻辑而不重复告别）。
+        private bool griefAnnounced;
         private int protagonistLostLastTick = -1;
         private int lastDeathCheckTick;
         public List<string> whimHistory = new List<string>();
@@ -72,6 +75,7 @@ namespace RimCompanion
             Scribe_Values.Look(ref boundCompanionId, "boundCompanionId", -1);
             Scribe_Values.Look(ref boundProtagonistId, "boundProtagonistId", -1);
             Scribe_Values.Look(ref protagonistDeathHandled, "protagonistDeathHandled", false);
+            Scribe_Values.Look(ref griefAnnounced, "griefAnnounced", false);
             Scribe_Values.Look(ref protagonistLostLastTick, "protagonistLostLastTick", -1);
             Scribe_Values.Look(ref bindingLocked, "bindingLocked", false);
             Scribe_Collections.Look(ref aiPawnIds, "aiPawnIds", LookMode.Value);
@@ -89,6 +93,15 @@ namespace RimCompanion
             if (memories == null) memories = new List<string>();
             if (chatLines == null) chatLines = new List<string>();
             if (whimHistory == null) whimHistory = new List<string>();
+            ExposeMemory();
+            ExposeBond();
+            ExposeRelation();
+            ExposeWish();
+            ExposeCorrespondence();
+            ExposeGrief();
+            ExposeGift();
+            ExposeCrossSave();
+            ExposeStoryteller();
         }
 
         public override void FinalizeInit()
@@ -97,7 +110,12 @@ namespace RimCompanion
             followProtagonistId = -1;
             followUntilTick = 0;
             SanitizeChatLines();
+            // 启动一次：同步 implemented 标志并把死工具名单打进日志，便于日后追踪。
+            CompanionToolCatalog.LogDeadToolsOnce();
             Log.Message("[RimCompanion] ChatBridge: RimTalk=" + ChatBridge.HasRimTalk + " TTS=" + ChatBridge.HasTts);
+            // 跨存档的她：开档时检测 profile 并“慢慢想起来”。
+            // 若此刻她还没绑定/生成，CrossSaveImportRetryTick 会在 Tick 里兜底再试一次。
+            try { TryImportCompanionProfile(); } catch { }
         }
 
         private void SanitizeChatLines()
@@ -173,6 +191,27 @@ namespace RimCompanion
             }
         }
 
+        // 全局频率倍率：所有后台轮询间隔都乘以它。1=原频率，值越大越省 token。
+        // 这样 3/4 倍速下调用次数不变（按游戏真实秒走，而不是按倍速加速）。
+        public static int FreqMul
+        {
+            get
+            {
+                int m = RimCompanionMod.Settings != null ? RimCompanionMod.Settings.callIntervalMultiplier : 1;
+                if (m < 1) m = 1;
+                if (m > 20) m = 20;
+                return m;
+            }
+        }
+
+        // tick % base 但按频率倍率缩放，且保证不会出现除 0。
+        private static bool EveryN(int tick, int baseN)
+        {
+            int n = baseN * FreqMul;
+            if (n <= 0) n = 1;
+            return tick % n == 0;
+        }
+
         public override void GameComponentTick()
         {
             base.GameComponentTick();
@@ -180,7 +219,7 @@ namespace RimCompanion
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-rimcompanion-selftest") >= 0)
                 RunDlcSelfTest();
 
-            if (tick % 30 == 0)
+            if (EveryN(tick, 30))
             {
                 Pawn companion = GetCompanion();
                 if (companion != null && IsAIControlled(companion) && companion.mindState != null)
@@ -228,7 +267,7 @@ namespace RimCompanion
                     }
                 }
             }
-            if (tick % 60 == 0 && followProtagonistId >= 0 && tick < followUntilTick)
+            if (EveryN(tick, 60) && followProtagonistId >= 0 && tick < followUntilTick)
             {
                 Pawn follower = GetCompanion();
                 Pawn leader = FindPawnById(followProtagonistId);
@@ -241,12 +280,34 @@ namespace RimCompanion
                     }
                 }
             }
-            if (tick % 60 == 0) { AutoRescueCheck(); AutoProtagonistDeathCheck(); }
-            if (tick % 60 == 0) AutoNeedsCheck();
-            if (tick % 120 == 0) AutoResearchCheck();
-            if (tick % 30 == 0) AutoWhimCheck();
-            if (tick % 60 == 0) AutoMentalStateTalk();
-            if (tick % 300 == 0 && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
+            // ---- 后台轮询：全部走 EveryN，受设置里的「调用频率倍率」缩放 ----
+            // （Flush* 这几项是子线程结果落地，必须保持高频不做缩放）
+            if (EveryN(tick, 120)) AutoGriefCheck();
+            if (EveryN(tick, 3000)) TryPreGenerateLastWords();
+            if (EveryN(tick, 60)) { AutoRescueCheck(); AutoProtagonistDeathCheck(); }
+            if (EveryN(tick, 60)) AutoNeedsCheck();
+            if (EveryN(tick, 120)) AutoResearchCheck();
+            if (EveryN(tick, 30)) AutoWhimCheck();
+            if (EveryN(tick, 30)) WishTickTracker(); // 心愿系统 7 类高频采样（Eat/Accompany 需要）
+            if (EveryN(tick, 60)) AutoMentalStateTalk();
+            if (EveryN(tick, 120)) AutoAssistCheck();
+            if (EveryN(tick, 300)) { CompactMemoriesIfNeeded(); AutoBondCheck(); }
+            // 时间沉淀：异步结果落地（固定每3tick，不缩放）+ 写信/归来/日记调度
+            if (tick % 3 == 0) { FlushCorrespondenceQueues(); FlushSulkJudge(); FlushWishApply(); FlushLastWords(); FlushGiftQueues(); FlushStorytellerQueues(); }
+            // 跨存档的她：导入兜底（她绑定后才导入）+ “慢慢想起来”状态机 + 季度自动导出。
+            if (EveryN(tick, 60)) { CrossSaveImportRetryTick(); CrossSaveTick(); }
+            if (EveryN(tick, 200)) AutoExportCheck();
+            if (EveryN(tick, 6000)) AutoWriteLetterCheck();
+            if (EveryN(tick, 4000)) AutoReadLettersOnReturn();
+            if (EveryN(tick, 200)) AutoDiaryCheck();
+            // 亲手做礼物：每 3000 tick 检查一次（内部按天冷却），错开现有 %N。
+            if (EveryN(tick, 3000)) AutoHandmadeGiftCheck();
+            if (EveryN(tick, 300)) AutoJealousyCheck();
+            if (EveryN(tick, 600)) AutoSulkCheck();
+            if (EveryN(tick, 300)) { CheckWishFulfilled(); LogWishError(); }
+            if (EveryN(tick, 3000)) TryPickWish();
+            if (EveryN(tick, 2000)) StorytellerTick(); // 讲述人/八卦者：每 2000 tick 扫社交与大事
+            if (EveryN(tick, 300) && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
             {
                 Pawn companion = GetCompanion();
                 Pawn protagonist = GetProtagonist();
@@ -259,12 +320,15 @@ namespace RimCompanion
                         if (danger > lastDangerRating) AdjustNeed(companion, "mood", -3f);
                         else if (danger < lastDangerRating) AdjustNeed(companion, "mood", 2f);
                     }
+                    // 记录「本次战斗」的真实边沿：危险曾升到 >=2 就标一记，供 combat_relief 心愿判定。
+                    if (lastDangerRating >= 0 && lastDangerRating < 2 && danger >= 2)
+                        wishCombatFoughtTick = tick;
                     lastDangerRating = danger;
                 }
                 if (companion != null && protagonist != null)
                 {
                     EnsureOpinionMemory(companion, protagonist,
-                        Mathf.Clamp(80 + Mathf.RoundToInt(GetAffection(companion) * 0.2f), 80, 100),
+                        Mathf.Clamp(Mathf.RoundToInt(GetAffection(companion)), -100, 100),
                         "对主角的好感");
                     if (companion.Map == protagonist.Map && companion.Position.DistanceTo(protagonist.Position) <= 8f && tick >= nextAffectionTick)
                     {
@@ -273,7 +337,7 @@ namespace RimCompanion
                     }
                 }
             }
-            if (tick % 30 == 0 && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
+            if (EveryN(tick, 30) && RimCompanionMod.Settings != null && RimCompanionMod.Settings.autoMode)
             {
                 lock (autoLock)
                 {
@@ -406,17 +470,26 @@ namespace RimCompanion
                 && (companion.CurJobDef == JobDefOf.TendPatient || companion.CurJobDef == JobDefOf.Rescue)
                 && IsPlayerCareJob(companion)) return;
             lastAutoRescueTick = tick;
+            // 普通受伤（未倒地、未垂危、同图）且伤口都已包扎完毕时，不再反复跑去找治疗而原地打转。
+            // 只有还残留可处理的伤口、才值得再起治疗任务。倒地/垂危一律不放行到这里。
+            if (!urgent && sameMap && !HasTendableInjury(protagonist)) return;
             if (!sameMap)
             {
-                // 跨图：直接把助手传送到主角身边，再按正常流程救援。
-                if (protagonist.Spawned && protagonist.Map != null && companion.Spawned && companion.Map != null)
+                // 跨图：把主角送到助手身边（助手这边是安全的，别把助手送去危险的地方），再按正常流程救援。
+                if (!(protagonist.Spawned && protagonist.Map != null && companion.Spawned && companion.Map != null)) return;
+                Map originMap = protagonist.Map;
+                IntVec3 originCell = protagonist.Position;
+                try { protagonist.DeSpawn(); } catch { return; }
+                try { GenSpawn.Spawn(protagonist, CellFinder.RandomClosewalkCellNear(companion.Position, companion.Map, 3), companion.Map, WipeMode.Vanish); }
+                catch
                 {
-                    try { companion.DeSpawn(); } catch { }
-                    try { GenSpawn.Spawn(companion, CellFinder.RandomClosewalkCellNear(protagonist.Position, protagonist.Map, 3), protagonist.Map, WipeMode.Vanish); } catch { }
-                    AddChat("系统：" + companion.LabelShort + " 赶到 " + protagonist.LabelShort + " 身边了。");
-                    ShowBubble(companion, "我来了！撑住！");
+                    // 送不过去就原地放回，别把主角弄丢。
+                    try { if (!protagonist.Spawned) GenSpawn.Spawn(protagonist, originCell, originMap, WipeMode.Vanish); } catch { }
+                    return;
                 }
-                return;
+                AddChat("系统：" + protagonist.LabelShort + " 被送到了 " + companion.LabelShort + " 身边。");
+                ShowBubble(companion, "我在这儿！别怕，我马上救你！");
+                if (!protagonist.Spawned || protagonist.Map != companion.Map) return;
             }
             Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
             if (downed)
@@ -460,33 +533,146 @@ namespace RimCompanion
             lastDeathCheckTick = tick;
             if (protagonistDeathHandled) return;
             if (boundProtagonistId < 0) return;
-            Pawn dead = GetDeadProtagonist();
-            if (dead == null) return;
             Pawn companion = GetCompanion();
-            OnProtagonistDied(dead, companion);
-            if (companion != null && !companion.Dead && !companion.Downed)
+            if (companion == null || companion.Dead) return;
+            // 主角可能已经下葬、尸体消失；GetDeadProtagonist 只返回仍在地图上的尸体。
+            // 因此这里用“主角是否已死”判断，而不是每次都要求找到尸体，确保下葬后仍持续尝试直到成功一次。
+            Pawn dead = GetDeadProtagonist();
+            if (dead == null)
+            {
+                // 尸体已被搬走/销毁（可能已下葬）：若还没做过告别，就先做一次告别。
+                if (!griefAnnounced && IsBoundProtagonistDead())
+                {
+                    griefAnnounced = true;
+                    OnProtagonistDied(null, companion);
+                }
+                return;
+            }
+            if (!griefAnnounced)
+            {
+                griefAnnounced = true;
+                OnProtagonistDied(dead, companion);
+            }
+            if (!companion.Downed)
                 TryBuryProtagonist(companion);
         }
 
-        // 去找已死亡的主角，处理后事（收尸进棺/坟/房间），并触发一次告别。
+        // 绑定的主角是否已死（不管尸体还在不在）。
+        private bool IsBoundProtagonistDead()
+        {
+            if (boundProtagonistId < 0) return false;
+            try
+            {
+                foreach (Pawn p in Find.WorldPawns.AllPawnsAliveOrDead)
+                    if (p != null && p.thingIDNumber == boundProtagonistId) return p.Dead;
+            }
+            catch { }
+            return false;
+        }
+
+        // 去找已死亡的主角，处理后事：优先放进现成的棺材/坟；没有就先在原地附近建一座坟的蓝图，
+        // 等它竣工后再把尸体搬进去。未下葬前，每次死亡检查都会重试（不会“打转”就放弃）。
         private void TryBuryProtagonist(Pawn companion)
         {
             Pawn protagonist = GetDeadProtagonist();
             if (protagonist == null || companion == null || companion.Dead || companion.Downed) return;
             if (!companion.Spawned || companion.jobs == null) return;
-            if (IsProtectedJob(companion)) return;
+            // 注意：不因 companion 正忙于别的（含治疗）就放弃——埋葬优先级高，直接接管。
             Corpse corpse = protagonist.Corpse;
             if (corpse == null || corpse.Destroyed || !corpse.Spawned) return;
-            Building building = null;
-            try { building = corpse.Map.listerBuildings.allBuildingsColonist.FirstOrDefault(b => b is Building_CorpseCasket); } catch { }
-            Job job;
-            if (building != null)
-                job = JobMaker.MakeJob(JobDefOf.HaulToContainer, corpse, building);
-            else
-                job = JobMaker.MakeJob(JobDefOf.HaulToCell, corpse, CellFinder.RandomClosewalkCellNear(corpse.Position, corpse.Map, 6));
-            job.count = 1;
-            companion.jobs.TryTakeOrderedJob(job, JobTag.Misc, false);
-            ShowBubble(companion, "我带你回家……");
+            Map map = corpse.Map;
+            if (map == null) return;
+
+            // 1) 已有可用的棺材/坟容器 → 直接把尸体搬进去。
+            Building storage = null;
+            try
+            {
+                storage = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b =>
+                    (b is Building_CorpseCasket || b is Building_Grave) && b.Faction == Faction.OfPlayer);
+            }
+            catch { }
+            if (storage != null)
+            {
+                Job haul = JobMaker.MakeJob(JobDefOf.HaulToContainer, corpse, storage);
+                haul.count = 1;
+                TakeWorkJob(companion, haul);
+                ShowBubble(companion, "我带你回家……");
+                return;
+            }
+
+            // 2) 没有坟/棺：找一块空地把坟蓝图拍下（一次性，已有蓝图则跳过）。
+            if (!HasGraveBlueprintNear(corpse.Position, map))
+            {
+                IntVec3 spot;
+                if (TryFindGraveSpot(corpse.Position, map, out spot))
+                {
+                    ThingDef graveDef = DefDatabase<ThingDef>.GetNamedSilentFail("Grave");
+                    if (graveDef != null && GenConstruct.CanPlaceBlueprintAt(graveDef, spot, Rot4.North, map).Accepted)
+                    {
+                        Blueprint_Build bp = GenConstruct.PlaceBlueprintForBuild(
+                            graveDef, spot, map, Rot4.North, Faction.OfPlayer, null);
+                        if (bp != null)
+                        {
+                            ShowBubble(companion, "我先给你做个坟……你在那边等我一下。");
+                            AddChat("系统：" + companion.LabelShort + " 打算给 " + protagonist.LabelShort + " 修一座坟。");
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 3) 蓝图已存在但还没建好：在附近等着，别乱跑（竣工后下一次检查会把尸体搬进去）。
+            IntVec3 near = CellFinder.RandomClosewalkCellNear(corpse.Position, map, 4);
+            TakeWorkJob(companion, JobMaker.MakeJob(JobDefOf.Goto, near));
+            ShowBubble(companion, "坟还没修好，我守着你，不走。");
+        }
+
+        // 尸体位置附近是否已经拍过坟的蓝图（Frame/Blueprint）或在建。
+        private static bool HasGraveBlueprintNear(IntVec3 pos, Map map)
+        {
+            try
+            {
+                foreach (Thing t in map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint))
+                {
+                    Blueprint_Build bp = t as Blueprint_Build;
+                    if (bp != null && bp.def.entityDefToBuild != null
+                        && bp.def.entityDefToBuild.defName == "Grave"
+                        && (bp.Position - pos).LengthHorizontalSquared <= 400f)
+                        return true;
+                }
+                foreach (Thing t in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame))
+                {
+                    Frame fr = t as Frame;
+                    if (fr != null && fr.def.entityDefToBuild != null
+                        && fr.def.entityDefToBuild.defName == "Grave"
+                        && (fr.Position - pos).LengthHorizontalSquared <= 400f)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // 在尸体附近找一块可放置坟墓的空地（取尸体周围可站立、未被占用的格子）。
+        private static bool TryFindGraveSpot(IntVec3 center, Map map, out IntVec3 spot)
+        {
+            spot = IntVec3.Invalid;
+            CellRect rect = CellRect.CenteredOn(center, 6).ClipInsideMap(map);
+            foreach (IntVec3 c in rect.Cells)
+            {
+                if (!c.InBounds(map) || !c.Standable(map)) continue;
+                TerrainDef terr = c.GetTerrain(map);
+                if (terr != null && terr.IsWater) continue;
+                bool blocked = false;
+                foreach (Thing t in c.GetThingList(map))
+                {
+                    if (t is Building || t is Pawn || (t.def != null && t.def.category == ThingCategory.Item)) { blocked = true; break; }
+                }
+                if (blocked) continue;
+                spot = c;
+                return true;
+            }
+            return spot.IsValid;
         }
 
         private Pawn GetDeadProtagonist()
@@ -516,21 +702,20 @@ namespace RimCompanion
             protagonistDeathHandled = true;
             if (companion != null)
             {
-                ThoughtDef def = DefDatabase<ThoughtDef>.GetNamedSilentFail("RimCompanion_ProtagonistDead");
-                if (def != null)
-                {
-                    try { companion.needs.mood.thoughts.memories.TryGainMemory(def); } catch { }
-                }
-                AddMoodMemoryForHours(companion, -20f, 60f, "永远失去 " + protagonist.LabelShort);
+                // 主角死亡的“心情打击”统一由 OnProtagonistDiedGrief（GameComponent_Grief）负责挂记忆，
+                // 这里不再重复挂，也避免对 Situational 型 ThoughtDef 调用 TryGainMemory（会报
+                // “RimCompanion_ProtagonistDead is not a memory thought”）。
                 ShowBubble(companion, "……你先睡一觉，我在这。");
             }
             AddChat("系统：" + (companion == null ? "助手" : companion.LabelShort) + " 送走了 " + (protagonist == null ? "主角" : protagonist.LabelShort) + "，整个人空了下来。");
             AddMemory("永别：" + (protagonist == null ? "主角" : protagonist.LabelShort) + " 离开了。");
+            OnProtagonistDiedGrief(protagonist, companion);
         }
 
         private void PollServer()
         {
             if (RimCompanionMod.Settings == null || string.IsNullOrEmpty(RimCompanionMod.Settings.serverUrl)) return;
+            if (!RimCompanionMod.Settings.enableServerBridge) return; // 默认关闭：不轮询任何外部地址
             string url = RimCompanionMod.Settings.serverUrl.TrimEnd('/') + "/api/status";
             pollInFlight = true;
             Task.Run(delegate
@@ -611,6 +796,18 @@ namespace RimCompanion
 
         public void SetBindings(string companionName, string protagonistName)
         {
+            // 绑定是“一锤定音”的：一旦绑过，AI 小人和主角都不可更换（与 AI 小人同样锁定）。
+            if (bindingLocked && boundCompanionId >= 0 && boundProtagonistId >= 0)
+            {
+                Messages.Message("已经绑定过了：AI 小人和主角都不可更换。若主角死亡，需要等 AI 小人守丧（淡忘）结束后才会解除主角锁定。",
+                    MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+            DoSetBindings(companionName, protagonistName);
+        }
+
+        private void DoSetBindings(string companionName, string protagonistName)
+        {
             Pawn currentBound = FindPawnById(boundCompanionId);
             if (bindingLocked && currentBound != null)
             {
@@ -631,6 +828,19 @@ namespace RimCompanion
             {
                 Messages.Message("找不到绑定的 AI 小人或主角，请重新选择。", MessageTypeDefOf.RejectInput, false);
                 return;
+            }
+            // 主角死后、她还在守丧（淡忘）期间，不允许立刻指定新的主角；
+            // 一旦守丧结束（不再 IsGrieving），原来锁定就解除，允许指定新主角。
+            if (protagonistDeathHandled && protagonist.thingIDNumber != boundProtagonistId)
+            {
+                if (IsGrieving)
+                {
+                    int daysLeft = Mathf.Max(1, Mathf.CeilToInt((griefUntilTick - (Find.TickManager == null ? 0 : Find.TickManager.TicksGame)) / 60000f));
+                    Messages.Message(companion.LabelShort + " 还没能放下上一个主角（大约还要 " + daysLeft + " 天），现在换新主角她接受不了。", MessageTypeDefOf.RejectInput, false);
+                    return;
+                }
+                // 守丧已结束：解除主角锁定，接受这位新主角。
+                bindingLocked = false;
             }
             if (companion != null && protagonist != null && companion == protagonist)
             {
@@ -653,8 +863,66 @@ namespace RimCompanion
             if (companion != null && protagonist != null && companion != protagonist)
             {
                 bindingLocked = true;
-                EnsureOpinionMemory(companion, protagonist, 80, "对主角的好感");
+                bindTick = Find.TickManager == null ? 0 : Math.Max(1, Find.TickManager.TicksGame);
+                if (firedBondMilestones != null) firedBondMilestones.Clear();
+                bondLevel = AffectionToBond(GetAffection(companion));
+                float bindOp = RimCompanionMod.Settings != null ? RimCompanionMod.Settings.bindOpinion : 40f;
+                EnsureOpinionMemory(companion, protagonist, Mathf.RoundToInt(bindOp), "对主角的好感");
                 AddMemory("绑定：" + companion.LabelShort + " 对主角的好感很高。");
+                AddEvent("和主角正式绑定", 5);
+            }
+        }
+
+        public static void ClearBindings()
+        {
+            GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
+            if (comp != null) comp.Unbind();
+            if (RimCompanionMod.Settings != null)
+            {
+                RimCompanionMod.Settings.companionPawnName = "";
+                RimCompanionMod.Settings.protagonistPawnName = "";
+                RimCompanionMod.Settings.Write();
+            }
+        }
+
+        public void Unbind()
+        {
+            if (boundCompanionId >= 0) aiPawnIds.Remove(boundCompanionId);
+            if (cachedCompanion != null) aiPawnIds.Remove(cachedCompanion.thingIDNumber);
+            boundCompanionId = -1;
+            boundProtagonistId = -1;
+            bindingLocked = false;
+            cachedCompanion = null;
+            cachedProtagonist = null;
+            protagonistDeathHandled = false;
+            protagonistLostLastTick = -1;
+            companionDeathHandled = false;
+            companionWasDead = false;
+            protagonistWasDead = false;
+            griefUntilTick = -1;
+            griefStartTick = -1;
+            lastWordsReady = false;
+            followProtagonistId = -1;
+            ClearLayeredMemory();
+            ClearBond();
+            RestoreThoughtLabels();
+        }
+
+        private static void RestoreThoughtLabels()
+        {
+            foreach (ThoughtDef def in DefDatabase<ThoughtDef>.AllDefs)
+            {
+                if (def == null || def.defName == null || !def.defName.StartsWith("RimCompanion_") || def.stages == null) continue;
+                for (int i = 0; i < def.stages.Count; i++)
+                {
+                    ThoughtStage stage = def.stages[i];
+                    if (stage == null) continue;
+                    string key = def.defName + "#" + i;
+                    string label;
+                    if (ThoughtLabelBase.TryGetValue(key, out label)) stage.label = label;
+                    string desc;
+                    if (ThoughtDescriptionBase.TryGetValue(key, out desc)) stage.description = desc;
+                }
             }
         }
 
@@ -745,18 +1013,31 @@ namespace RimCompanion
         {
             if (cachedProtagonist != null && cachedProtagonist.Spawned && !cachedProtagonist.Dead)
                 return cachedProtagonist;
+            // 主角已死：只要曾绑定过主角，就一律返回 null（进入“自言自语”状态），
+            // 绝不按名字/ID 重新认一个活人当主角——直到玩家手动解除绑定、再重新绑定新主角。
+            if (protagonistDeathHandled) { cachedProtagonist = null; return null; }
             Pawn p = FindPawnById(boundProtagonistId);
             if (p == null && RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.protagonistPawnName))
                 p = FindPawnByName(RimCompanionMod.Settings.protagonistPawnName);
+            if (p == null) p = AdoptNextProtagonistIfReady();
             cachedProtagonist = p;
             return p;
+        }
+
+        // 用户要求：主角死后她一律“自言自语”（加前缀），旧主角死亡标记一直保留，
+        // 直到玩家手动用「解除 AI 小人绑定」重设、再重新绑定新主角时才清掉。
+        // 因此这里不再自动认新主角，直接返回 null。
+        private Pawn AdoptNextProtagonistIfReady()
+        {
+            return null;
         }
 
         public float GetAffection(Pawn p)
         {
             if (p == null) return 0f;
             int idx = affectionIds.IndexOf(p.thingIDNumber);
-            if (idx < 0 || idx >= affectionValues.Count) return 50f;
+            if (idx < 0 || idx >= affectionValues.Count)
+                return RimCompanionMod.Settings != null ? RimCompanionMod.Settings.initialAffection : 50f;
             return affectionValues[idx];
         }
 
@@ -767,7 +1048,7 @@ namespace RimCompanion
             if (idx < 0)
             {
                 affectionIds.Add(p.thingIDNumber);
-                affectionValues.Add(50f);
+                affectionValues.Add(RimCompanionMod.Settings != null ? RimCompanionMod.Settings.initialAffection : 50f);
                 idx = affectionIds.Count - 1;
             }
             float v = affectionValues[idx] + delta;
@@ -776,7 +1057,7 @@ namespace RimCompanion
             {
                 Pawn protagonist = GetProtagonist();
                 if (protagonist != null)
-                    EnsureOpinionMemory(p, protagonist, Mathf.Clamp(80 + Mathf.RoundToInt(affectionValues[idx] * 0.2f), 80, 100), "对主角的好感");
+                    EnsureOpinionMemory(p, protagonist, Mathf.Clamp(Mathf.RoundToInt(affectionValues[idx]), -100, 100), "对主角的好感");
             }
         }
 
@@ -885,8 +1166,12 @@ namespace RimCompanion
             if (cachedCompanion != null && cachedCompanion.Spawned && !cachedCompanion.Dead)
                 return cachedCompanion;
             Pawn p = FindPawnById(boundCompanionId);
-            if (p == null && RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.companionPawnName))
+            bool hadBinding = boundCompanionId >= 0;
+            if (p == null && !hadBinding && RimCompanionMod.Settings != null && !string.IsNullOrEmpty(RimCompanionMod.Settings.companionPawnName))
                 p = FindPawnByName(RimCompanionMod.Settings.companionPawnName);
+            // 最终兜底：只要绑过（boundCompanionId>=0），就不再按“同名的另一个活人”去认，
+            // 免得她死了/离图后被误认成别人、对话错挂。真没绑定过才允许按名字找。
+            if (p == null && hadBinding) { cachedCompanion = null; return null; }
             cachedCompanion = p;
             return p;
         }
@@ -962,6 +1247,8 @@ namespace RimCompanion
                 int start = Math.Max(0, comp.memories.Count - 12);
                 for (int i = start; i < comp.memories.Count; i++) sb.AppendLine("- " + comp.memories[i]);
             }
+            string layered = comp.BuildLayeredMemoryText(false);
+            if (!string.IsNullOrEmpty(layered)) sb.Append(layered);
             string recentChat = BuildRecentChatText(12);
             if (!string.IsNullOrEmpty(recentChat))
             {
@@ -993,6 +1280,8 @@ namespace RimCompanion
                 int start = Math.Max(0, comp.memories.Count - 3);
                 for (int i = start; i < comp.memories.Count; i++) sb.AppendLine("- " + comp.memories[i]);
             }
+            string layered = comp.BuildLayeredMemoryText(true);
+            if (!string.IsNullOrEmpty(layered)) sb.Append(layered);
             string recent = BuildRecentChatText(12);
             if (!string.IsNullOrEmpty(recent)) sb.AppendLine("最近聊天：\n" + recent);
             return sb.ToString();
@@ -1124,6 +1413,11 @@ namespace RimCompanion
             if (string.IsNullOrEmpty(text)) return false;
             Pawn companion = GetCompanion();
             if (companion == null || !companion.Spawned) return false;
+            // 闹别扭期间玩家哄她：走模型判定 forgiven（每小时最多一次）。放在最前，避免被下面的"哄/安慰"通用分支截走。
+            if (isSulking && IsCourtingCheerup(text))
+            {
+                return TrySulkJudge(text);
+            }
             if (IsUndoBlueprintCommand(text))
             {
                 string undoMessage;
@@ -1132,7 +1426,10 @@ namespace RimCompanion
                 AddChat("系统：" + undoMessage);
                 return true;
             }
-            string presetName = MatchPresetName(text);
+            // 闲聊里提到“仓库/基地/木头/受伤”等词不能直接当命令：必须同时带上动作意图才截胡，
+            // 其余交给 AI 自己判断（避免“仓库里肉不多了”被当成“盖仓库”）。
+            bool buildIntent = ContainsAny(text, "建", "盖", "拍", "规划", "造", "搭", "修一", "来一", "做一", "弄一", "安排");
+            string presetName = buildIntent ? MatchPresetName(text) : "";
             // 若这句话里点明了建材，拍蓝图时就用它（RunWithBlueprintStuff 保证用完一定清空）。
             string stuffName = ResolveBlueprintStuffName(text);
             if (!string.IsNullOrEmpty(presetName))
@@ -1168,8 +1465,7 @@ namespace RimCompanion
                     return true;
                 }
             }
-            bool wantsBase = text.Contains("蓝图") ||
-                             text.Contains("基地") ||
+            bool wantsBase = ((text.Contains("蓝图") || text.Contains("基地")) && buildIntent) ||
                              (text.Contains("房子") && (text.Contains("盖") || text.Contains("建") || text.Contains("造"))) ||
                              text.Contains("盖房") || text.Contains("建家") || text.Contains("建屋") || text.Contains("造房");
             if (wantsBase)
@@ -1179,13 +1475,13 @@ namespace RimCompanion
                 if (!string.IsNullOrEmpty(planMessage)) ShowBubble(companion, planMessage);
                 return true;
             }
-            if (text.Contains("砍树") || text.Contains("木头") || text.Contains("找棵树"))
+            if (text.Contains("砍树") || text.Contains("砍点木头") || text.Contains("砍木头") || text.Contains("找棵树"))
             {
                 DesignateNearestPlant(companion, true, DesignationDefOf.CutPlant);
                 ShowBubble(companion, "好，我这就去砍树。");
                 return true;
             }
-            if (text.Contains("跟着我") || text.Contains("跟我") || text.Contains("过来"))
+            if (text.Contains("跟着我") || text.Contains("跟我来") || text.Contains("跟我走") || text.Contains("跟随我") || text.Contains("过来"))
             {
                 Pawn leader = GetProtagonist();
                 if (leader != null)
@@ -1227,12 +1523,13 @@ namespace RimCompanion
                 ShowBubble(companion, "被你一哄，心里好受多了。");
                 return true;
             }
-            if (text.Contains("治疗") || text.Contains("救我") || text.Contains("受伤"))
+            if (text.Contains("救我") || text.Contains("救救我") || text.Contains("给我治疗") || text.Contains("帮我治疗") ||
+                text.Contains("治疗我") || text.Contains("给我包扎") || text.Contains("帮我包扎") || text.Contains("治疗一下"))
             {
                 RescueProtagonist(companion);
                 return true;
             }
-            if (text.Contains("搬") || text.Contains("搬运") || text.Contains("收东西"))
+            if (text.Contains("搬运") || text.Contains("收东西") || text.Contains("帮我搬") || text.Contains("去搬") || text.Contains("搬一下") || text.Contains("搬点"))
             {
                 if (TryHaulNearest(companion)) ShowBubble(companion, "好，我把东西收进仓库。");
                 else ShowBubble(companion, "附近没有能搬的东西。");
@@ -1305,6 +1602,13 @@ namespace RimCompanion
             {
                 BrainAction a = actions[i];
                 if (a == null || string.IsNullOrEmpty(a.tool)) continue;
+                // 闹别扭期间：非救援/战斗/治疗类动作有概率推脱，不执行。
+                // 硬隔离：IsCriticalProtectedTool 里的动作（rescue/treat/draft/attack/self_tend/medical_care 等）
+                // 绝不被拦截，确保救援与战斗保护照常。
+                if (isSulking && !IsCriticalProtectedTool(a.tool) && a.tool != "say" && a.tool != "no_action")
+                {
+                    if (TrySulkRefuse(companion)) continue;
+                }
                 try
                 {
                     Log.Message("[RimCompanion] executing action " + a.tool + " for " + companion.LabelShort);
@@ -1442,6 +1746,21 @@ namespace RimCompanion
         {
             Pawn protagonist = GetProtagonist();
             if (protagonist == null || companion == null) return;
+            // 跨图：主角不在助手所在地图时，先把主角送到助手身边（助手这边安全），再救援。
+            if (protagonist.Spawned && companion.Spawned && protagonist.Map != null && companion.Map != null && protagonist.Map != companion.Map)
+            {
+                Map originMap = protagonist.Map;
+                IntVec3 originCell = protagonist.Position;
+                try { protagonist.DeSpawn(); } catch { return; }
+                try { GenSpawn.Spawn(protagonist, CellFinder.RandomClosewalkCellNear(companion.Position, companion.Map, 3), companion.Map, WipeMode.Vanish); }
+                catch
+                {
+                    try { if (!protagonist.Spawned) GenSpawn.Spawn(protagonist, originCell, originMap, WipeMode.Vanish); } catch { }
+                    return;
+                }
+                AddChat("系统：" + protagonist.LabelShort + " 被送到了 " + companion.LabelShort + " 身边。");
+            }
+            if (!protagonist.Spawned || !companion.Spawned || protagonist.Map != companion.Map) return;
             Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
             if (protagonist.Downed)
             {

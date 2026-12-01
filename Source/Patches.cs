@@ -23,6 +23,18 @@ namespace RimCompanion
                 defaultDesc = "切换这个殖民者由AI控制还是由玩家控制。",
                 action = delegate { comp.ToggleAIControl(__instance); }
             });
+            // 跨存档的她：手动导出她的核心数据（调试/玩家主动触发口）。
+            list.Add(new Command_Action
+            {
+                defaultLabel = "导出她的记忆",
+                defaultDesc = "把她的名字/性格/好感/长期记忆导出成 profile 文件，带到别的存档里她还会想起来。",
+                action = delegate
+                {
+                    bool ok = comp.ExportCompanionProfile();
+                    Messages.Message(ok ? "已导出她的记忆到 profile 文件。" : "导出失败：没有可导出的她，或文件写不进。",
+                        ok ? MessageTypeDefOf.TaskCompletion : MessageTypeDefOf.RejectInput, false);
+                }
+            });
             __result = list;
         }
     }

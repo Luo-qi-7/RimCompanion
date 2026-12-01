@@ -18,7 +18,8 @@ namespace RimCompanion
 
         public string companionPawnName = "";
         public string protagonistPawnName = "";
-        public string serverUrl = "";
+        public string serverUrl = "";           // 旧版外部网关桥（默认空=关闭，不轮询任何外部地址）
+        public bool enableServerBridge = false; // 显式开启才会轮询 serverUrl，默认关，符合“不依赖外部服务”
         public string apiBaseUrl = "http://127.0.0.1:3425/v1";
         public string apiKey = "";
         public string apiModel = "auto/deepseek-v4.1-flash";
@@ -35,13 +36,23 @@ namespace RimCompanion
         public string aiMarkerColor = "#4FC3F7";
         public string basePresetName = "自动轮换";
         public int maxAutoCallsPerHour = 60; // 自动大脑+奇思妙想每小时最多调用几次，0 = 不限制；玩家主动聊天不受限
+        // 全局调用频率倍率（现实时间刻）：所有后台轮询间隔都乘以这个系数。
+        // 1 = 原频率；越大越省 token（反应越慢）。3/4 倍速游戏下也不会变频繁（按真实秒走）。
+        public int callIntervalMultiplier = 1;
+
+        // 关系起步值（关系弧线改造第一块）
+        public float initialAffection = 30f; // 新建小人对主角的基础好感，默认 30，降低开局即满
+        public float bindOpinion = 40f;      // 绑定时一次性给的社交 Opinion，默认 40，原来硬编码 80
+        public bool enableJealousy = true;   // 吃醋总开关，为后续预留，先在设置里就位
+        public bool enableSulk = true;       // 闹别扭总开关
 
         public override void ExposeData()
         {
             base.ExposeData();
             Scribe_Values.Look(ref companionPawnName, "companionPawnName", "");
             Scribe_Values.Look(ref protagonistPawnName, "protagonistPawnName", "");
-            Scribe_Values.Look(ref serverUrl, "serverUrl", "http://127.0.0.1:8770");
+            Scribe_Values.Look(ref serverUrl, "serverUrl", "");
+            Scribe_Values.Look(ref enableServerBridge, "enableServerBridge", false);
             Scribe_Values.Look(ref apiBaseUrl, "apiBaseUrl", "http://127.0.0.1:3425/v1");
             Scribe_Values.Look(ref apiKey, "apiKey", "");
             Scribe_Values.Look(ref apiModel, "apiModel", "auto/deepseek-v4.1-flash");
@@ -64,6 +75,11 @@ namespace RimCompanion
             Scribe_Values.Look(ref aiMarkerColor, "aiMarkerColor", "#4FC3F7");
             Scribe_Values.Look(ref basePresetName, "basePresetName", "自动轮换");
             Scribe_Values.Look(ref maxAutoCallsPerHour, "maxAutoCallsPerHour", 60);
+            Scribe_Values.Look(ref callIntervalMultiplier, "callIntervalMultiplier", 1);
+            Scribe_Values.Look(ref initialAffection, "initialAffection", 30f);
+            Scribe_Values.Look(ref bindOpinion, "bindOpinion", 40f);
+            Scribe_Values.Look(ref enableJealousy, "enableJealousy", true);
+            Scribe_Values.Look(ref enableSulk, "enableSulk", true);
         }
     }
 }

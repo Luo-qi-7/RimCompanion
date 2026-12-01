@@ -1,4 +1,4 @@
-bin/
+﻿bin/
 obj/
 *.pdb
 *.user
@@ -7,3 +7,10 @@ obj/
 .vs/
 tool_catalog.txt
 tool_catalog_full.txt
+# backups and drafts (not tracked)
+backup-*/
+old-zips/
+SPEC_*.md
+*_Session_*/
+*.bak
+

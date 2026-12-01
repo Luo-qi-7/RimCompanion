@@ -172,4 +172,48 @@
       </li>
     </stages>
   </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_Jealous</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMood</thoughtClass>
+    <durationDays>1</durationDays>
+    <stackLimit>3</stackLimit>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>吃醋</label>
+        <description>看到主角和别人走近，心里不是滋味。-3 心情。</description>
+        <baseMoodEffect>-3</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+
+  <ThoughtDef>
+    <defName>RimCompanion_SulkCured</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMemory</thoughtClass>
+    <durationDays>1</durationDays>
+    <stackLimit>1</stackLimit>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>和好了</label>
+        <description>闹别扭被哄好，气消了，心里又软下来。</description>
+        <baseMoodEffect>2</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
+  <ThoughtDef>
+    <defName>RimCompanion_Heartbroken</defName>
+    <thoughtClass>RimCompanion.Thought_CompanionMood</thoughtClass>
+    <durationDays>8</durationDays>
+    <stackLimit>1</stackLimit>
+    <showBubble>false</showBubble>
+    <stages>
+      <li>
+        <label>心碎了</label>
+        <description>失去最在乎的人，心像被掏空了一块。-20 心情。</description>
+        <baseMoodEffect>-20</baseMoodEffect>
+      </li>
+    </stages>
+  </ThoughtDef>
 </Defs>

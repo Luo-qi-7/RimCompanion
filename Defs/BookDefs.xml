@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+
+  <!--
+    RimCompanion 日记书 (Diary Book)
+    - 继承原版 BookBase（thingClass=Book），但 thingClass 换成 RimCompanion.DiaryBook。
+    - DiaryBook 覆盖 GenerateBook()，把组件里的日记文本写进 Book.title / descriptionFlavor，
+      因此不需要 nameMaker / descriptionMaker 的 Grammar 随机生成。
+    - 无 CompQuality：Book.PostPostMake 只会在"没有 CompQuality"时才调 GenerateBook()，
+      正好利用这点让我们的子类接管标题与正文。
+    - doers 只挂 BookOutcomeProperties_JoyFactorModifier：可被 Pawn 阅读、产生娱乐（reading joy），
+      但不给技能/科技收益，符合"私人日记"的定位。
+  -->
+  <ThingDef Name="RimCompanion_DiaryBookBase" ParentName="BookBase" Abstract="True">
+    <thingClass>RimCompanion.DiaryBook</thingClass>
+    <comps>
+      <li Class="CompProperties_Book">
+        <pickWeight>0</pickWeight>
+        <ageYearsRange>0~0</ageYearsRange>
+        <!-- uiIconPath 与贴图沿用原版 Novel，避免新增美术资源 -->
+        <openGraphic>
+          <texPath>Things/Item/Book/Novel/Novel_Open</texPath>
+          <graphicClass>Graphic_Multi</graphicClass>
+          <drawSize>0.7</drawSize>
+        </openGraphic>
+        <verticalGraphic>
+          <texPath>Things/Item/Book/Novel/Novel_Vertical</texPath>
+          <graphicClass>Graphic_Multi</graphicClass>
+          <addTopAltitudeBias>true</addTopAltitudeBias>
+        </verticalGraphic>
+        <doers>
+          <li Class="BookOutcomeProperties_JoyFactorModifier" />
+        </doers>
+      </li>
+    </comps>
+  </ThingDef>
+
+  <ThingDef ParentName="RimCompanion_DiaryBookBase">
+    <defName>RimCompanion_Diary</defName>
+    <label>日记</label>
+    <description>她亲手写的日记。随手翻几页，都是两人一起走过的日子。</description>
+    <graphicData>
+      <texPath>Things/Item/Book/Novel/Novel</texPath>
+      <graphicClass>Graphic_Single</graphicClass>
+      <drawSize>0.8</drawSize>
+    </graphicData>
+    <uiIconPath>Things/Item/Book/Novel/Novel</uiIconPath>
+    <statBases>
+      <MarketValue>0</MarketValue>
+      <Mass>0.30</Mass>
+    </statBases>
+    <!-- 不进入贸易/掉落生成池：只由组件按需生成 -->
+    <thingSetMakerTags Inherit="False" />
+    <possessionCount>0</possessionCount>
+  </ThingDef>
+
+</Defs>
