@@ -617,7 +617,7 @@ namespace RimCompanion
                     wishApplyCand = cands.Count > 0 ? cands[0] : null;
                     wishApplyHint = null;
                 }
-            }, false, true);
+            }, false, true, false);
         }
 
         // 主线程落地异步挑选结果。由主类 Tick 调用（建议 %3）。

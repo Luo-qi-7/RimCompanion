@@ -127,7 +127,7 @@ namespace RimCompanion
                    "说“我大概该往前走了”，声音很轻，带着一点释然的酸。你不主动谈“换人”，只是在告别。";
         }
 
-        public static string BuildSystemPrompt()
+        public static string BuildSystemPrompt(bool allowTools = true)
         {
             CompanionSettings s = RimCompanionMod.Settings;
             if (s == null) return "";
@@ -158,6 +158,11 @@ namespace RimCompanion
             sb.AppendLine("当前游戏状态：");
             sb.AppendLine(GameComponent_Companion.BuildStateText());
             sb.AppendLine();
+            if (!allowTools)
+            {
+                sb.AppendLine("当前只需要按用户指令直接回复文字或指定 JSON，不要调用任何动作或工具。");
+                return sb.ToString();
+            }
             if (UseFunctionCalling)
             {
                 // 启用 function calling：不再罗列长工具清单，改由 tools schema 提供，这里只做简短说明。
@@ -378,7 +383,7 @@ namespace RimCompanion
         }
 
         // automatic=true：自动大脑/奇思妙想这类无人触发的调用，受“每小时自动调用上限”约束。
-        public static void AskAsync(string message, Action<string> onContent, Action<string> onError, bool chatMode = false, bool automatic = false)
+        public static void AskAsync(string message, Action<string> onContent, Action<string> onError, bool chatMode = false, bool automatic = false, bool allowTools = true)
         {
             CompanionSettings s = RimCompanionMod.Settings;
             if (s == null || string.IsNullOrEmpty(s.apiBaseUrl) || string.IsNullOrEmpty(s.apiModel))
@@ -397,7 +402,7 @@ namespace RimCompanion
                 }
             }
             string url = s.apiBaseUrl.TrimEnd('/') + "/chat/completions";
-            string body = BuildRequestBody(message, s, chatMode);
+            string body = BuildRequestBody(message, s, chatMode, allowTools);
             Thread thread = new Thread(delegate()
             {
                 for (int attempt = 0; attempt < 2; attempt++)
@@ -484,9 +489,9 @@ namespace RimCompanion
             }
         }
 
-        private static string BuildRequestBody(string message, CompanionSettings s, bool chatMode)
+        private static string BuildRequestBody(string message, CompanionSettings s, bool chatMode, bool allowTools)
         {
-            string system = EscapeJson(chatMode ? BuildChatSystemPrompt() : BuildSystemPrompt());
+            string system = EscapeJson(chatMode ? BuildChatSystemPrompt() : BuildSystemPrompt(allowTools));
             string user = EscapeJson(message ?? "");
             string model = EscapeJson(s.apiModel ?? "");
             StringBuilder sb = new StringBuilder();
@@ -494,11 +499,11 @@ namespace RimCompanion
               .Append("\",\"messages\":[{\"role\":\"system\",\"content\":\"").Append(system)
               .Append("\"},{\"role\":\"user\",\"content\":\"").Append(user)
               .Append("\"}],\"temperature\":0.7,\"max_tokens\":900");
-            // 决策模式下启用 function calling：带上 tools + tool_choice。聊天模式保持纯文本，轻量。
+            // 决策模式下启用 function calling：带上 tools + tool_choice。聊天模式及纯文本生成保持轻量。
             // 亡灵守丧期间不提供任何工具：她这阵子不干活，只陪着逝者说话。
             GameComponent_Companion comp = Current.Game == null ? null : Current.Game.GetComponent<GameComponent_Companion>();
             bool ghostMode = comp != null && comp.ProtagonistIsGone;
-            if (UseFunctionCalling && !chatMode && !ghostMode)
+            if (UseFunctionCalling && allowTools && !chatMode && !ghostMode)
             {
                 bool includeColony = s != null && s.allowColonyTools;
                 string tools = CompanionToolCatalog.BuildToolsJson(includeColony, includeColony);

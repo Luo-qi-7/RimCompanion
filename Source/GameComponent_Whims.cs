@@ -193,7 +193,7 @@ namespace RimCompanion
                     whimError = error;
                     whimBusy = false;
                 }
-            }, false, true);
+            }, false, true, false);
         }
 
         private void DeliverWhim(Pawn companion, string text)

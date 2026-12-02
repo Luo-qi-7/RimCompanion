@@ -143,7 +143,7 @@ namespace RimCompanion
                     if (string.IsNullOrEmpty(line)) line = localLine;
                     EnqueueGift(line, tick);
                 },
-                delegate (string err) { EnqueueGift(localLine, tick); }, false, true);
+                delegate (string err) { EnqueueGift(localLine, tick); }, false, true, false);
             }
             catch
             {
