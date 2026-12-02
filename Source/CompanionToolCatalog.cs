@@ -276,7 +276,7 @@ namespace RimCompanion
                 sb.Append("\"description\":\"").Append(EscapeJson(string.IsNullOrEmpty(t.description) ? t.name : t.description)).Append("\",");
                 sb.Append("\"parameters\":{\"type\":\"object\",\"properties\":{");
                 AppendParams(sb, t.name);
-                sb.Append("},\"required\":[\"tool\"]}}");
+                sb.Append("},\"required\":[\"tool\"]}}}");
             }
             sb.Append("]");
             return sb.ToString();
@@ -377,7 +377,6 @@ namespace RimCompanion
                     break;
             }
             // 始终允许 tool 字段，方便模型显式回填工具名。
-            if (sb.Length > 0 && sb[sb.Length - 1] != '{') sb.Append(",");
             Prop(sb, "tool", "string", "工具名（与函数名一致）");
         }
 
