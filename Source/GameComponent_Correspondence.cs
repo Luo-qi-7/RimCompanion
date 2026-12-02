@@ -115,7 +115,7 @@ namespace RimCompanion
                 delegate (string err)
                 {
                     EnqueueLetter(LocalLetterTemplate(), tick);
-                }, false, true);
+                }, false, true, false);
             }
             catch
             {
@@ -392,7 +392,7 @@ namespace RimCompanion
                     string polished = CleanModelText(content);
                     EnqueueDiary(string.IsNullOrEmpty(polished) ? localText : polished, tick, quadrum);
                 },
-                delegate (string err) { EnqueueDiary(localText, tick, quadrum); }, false, true);
+                delegate (string err) { EnqueueDiary(localText, tick, quadrum); }, false, true, false);
             }
             catch
             {

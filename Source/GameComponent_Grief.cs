@@ -117,7 +117,7 @@ namespace RimCompanion
                     lastWordsPending = true;
                     lastWordsPendingText = null; // null 表示失败，落地时清 ready 标志
                 }
-            }, false, true);
+            }, false, true, false);
         }
 
         // 主线程落地异步生成的遗言。由主类 Tick 调用（建议 %3）。

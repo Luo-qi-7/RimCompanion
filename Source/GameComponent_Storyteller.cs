@@ -298,7 +298,7 @@ namespace RimCompanion
                 {
                     storyRequestInFlight = false;
                     EnqueueTale(localLine, ev.key, tick);
-                }, false, true);
+                }, false, true, false);
             }
             catch
             {
