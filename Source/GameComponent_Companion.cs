@@ -52,6 +52,7 @@ namespace RimCompanion
         private bool griefAnnounced;
         private int protagonistLostLastTick = -1;
         private int lastDeathCheckTick;
+        private bool protagonistBuriedChecked;
         public List<string> whimHistory = new List<string>();
         public string activeGuide = "";
         public List<string> completedGuides = new List<string>();
@@ -529,21 +530,24 @@ namespace RimCompanion
             int tick = Find.TickManager == null ? 0 : Find.TickManager.TicksGame;
             if (tick - lastDeathCheckTick < 60) return;
             lastDeathCheckTick = tick;
-            if (protagonistDeathHandled) return;
             if (boundProtagonistId < 0) return;
+            if (protagonistDeathHandled && protagonistBuriedChecked) return;
             Pawn companion = GetCompanion();
             if (companion == null || companion.Dead) return;
-            // 主角可能已经下葬、尸体消失；GetDeadProtagonist 只返回仍在地图上的尸体。
-            // 因此这里用“主角是否已死”判断，而不是每次都要求找到尸体，确保下葬后仍持续尝试直到成功一次。
+            if (!protagonistDeathHandled)
+            {
+                Pawn alive = GetProtagonist();
+                if (alive != null && !alive.Dead) return;
+            }
             Pawn dead = GetDeadProtagonist();
             if (dead == null)
             {
-                // 尸体已被搬走/销毁（可能已下葬）：若还没做过告别，就先做一次告别。
                 if (!griefAnnounced && IsBoundProtagonistDead())
                 {
                     griefAnnounced = true;
                     OnProtagonistDied(null, companion);
                 }
+                if (protagonistDeathHandled) protagonistBuriedChecked = true;
                 return;
             }
             if (!griefAnnounced)
@@ -551,8 +555,14 @@ namespace RimCompanion
                 griefAnnounced = true;
                 OnProtagonistDied(dead, companion);
             }
+            Corpse corpse = dead.Corpse;
+            if (corpse == null || corpse.Destroyed || !corpse.Spawned)
+            {
+                protagonistBuriedChecked = true;
+                return;
+            }
             if (!companion.Downed)
-                TryBuryProtagonist(companion);
+                TryBuryProtagonist(companion, dead);
         }
 
         // 绑定的主角是否已死（不管尸体还在不在）。
@@ -568,28 +578,30 @@ namespace RimCompanion
             return false;
         }
 
-        // 去找已死亡的主角，处理后事：优先放进现成的棺材/坟；没有就先在原地附近建一座坟的蓝图，
-        // 等它竣工后再把尸体搬进去。未下葬前，每次死亡检查都会重试（不会“打转”就放弃）。
-        private void TryBuryProtagonist(Pawn companion)
+        // 去找已死亡的主角，处理后事：优先放进现成的空棺材/坟；没有就先在原地附近建一座坟的蓝图，
+        // 等它竣工后再把尸体搬进去。未下葬前，每次死亡检查都会重试。
+        private void TryBuryProtagonist(Pawn companion, Pawn protagonist)
         {
-            Pawn protagonist = GetDeadProtagonist();
             if (protagonist == null || companion == null || companion.Dead || companion.Downed) return;
             if (!companion.Spawned || companion.jobs == null) return;
-            // 注意：不因 companion 正忙于别的（含治疗）就放弃——埋葬优先级高，直接接管。
             Corpse corpse = protagonist.Corpse;
             if (corpse == null || corpse.Destroyed || !corpse.Spawned) return;
             Map map = corpse.Map;
-            if (map == null) return;
+            if (map == null || companion.Map != map) return;
+            if (companion.CurJobDef == JobDefOf.HaulToContainer) return;
 
-            // 1) 已有可用的棺材/坟容器 → 直接把尸体搬进去。
+            // 1) 已有可用的空棺材/坟容器 → 直接把尸体搬进去。
             Building storage = null;
             try
             {
                 storage = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b =>
-                    (b is Building_CorpseCasket || b is Building_Grave) && b.Faction == Faction.OfPlayer);
+                    b is Building_CorpseCasket casket && !casket.HasCorpse &&
+                    ((IHaulDestination)casket).Accepts(corpse) &&
+                    b.Faction == Faction.OfPlayer &&
+                    companion.CanReserveAndReach(b, PathEndMode.ClosestTouch, Danger.Some));
             }
             catch { }
-            if (storage != null)
+            if (storage != null && companion.CanReserveAndReach(corpse, PathEndMode.ClosestTouch, Danger.Some))
             {
                 Job haul = JobMaker.MakeJob(JobDefOf.HaulToContainer, corpse, storage);
                 haul.count = 1;
@@ -598,7 +610,7 @@ namespace RimCompanion
                 return;
             }
 
-            // 2) 没有坟/棺：找一块空地把坟蓝图拍下（一次性，已有蓝图则跳过）。
+            // 2) 没有空坟/棺：找一块空地把坟蓝图拍下（一次性，已有蓝图则跳过）。
             if (!HasGraveBlueprintNear(corpse.Position, map))
             {
                 IntVec3 spot;
@@ -618,11 +630,6 @@ namespace RimCompanion
                     }
                 }
             }
-
-            // 3) 蓝图已存在但还没建好：在附近等着，别乱跑（竣工后下一次检查会把尸体搬进去）。
-            IntVec3 near = CellFinder.RandomClosewalkCellNear(corpse.Position, map, 4);
-            TakeWorkJob(companion, JobMaker.MakeJob(JobDefOf.Goto, near));
-            ShowBubble(companion, "坟还没修好，我守着你，不走。");
         }
 
         // 尸体位置附近是否已经拍过坟的蓝图（Frame/Blueprint）或在建。
@@ -675,13 +682,14 @@ namespace RimCompanion
 
         private Pawn GetDeadProtagonist()
         {
-            if (protagonistDeathHandled) return null;
             if (boundProtagonistId < 0 || Find.Maps == null) return null;
             foreach (Map map in Find.Maps)
             {
-                foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
+                foreach (Thing t in map.listerThings.AllThings)
                 {
-                    if (p != null && p.thingIDNumber == boundProtagonistId && p.Dead) return p;
+                    Corpse c = t as Corpse;
+                    if (c != null && c.InnerPawn != null && c.InnerPawn.thingIDNumber == boundProtagonistId && c.InnerPawn.Dead)
+                        return c.InnerPawn;
                 }
             }
             try
@@ -893,12 +901,15 @@ namespace RimCompanion
             cachedCompanion = null;
             cachedProtagonist = null;
             protagonistDeathHandled = false;
+            griefAnnounced = false;
+            protagonistBuriedChecked = false;
             protagonistLostLastTick = -1;
             companionDeathHandled = false;
             companionWasDead = false;
             protagonistWasDead = false;
             griefUntilTick = -1;
             griefStartTick = -1;
+            lastWords = "";
             lastWordsReady = false;
             followProtagonistId = -1;
             ClearLayeredMemory();
