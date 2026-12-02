@@ -455,13 +455,14 @@ namespace RimCompanion
             // 主角倒地/垂危可能和助手不在同一张图（被打退、传送、跨图），这里也要能去救。
             bool sameMap = protagonist.Spawned && companion.Spawned && companion.Map == protagonist.Map;
             bool downed = protagonist.Downed;
+            bool inBed = downed && protagonist.InBed();
             float health = protagonist.health != null && protagonist.health.summaryHealth != null
                 ? protagonist.health.summaryHealth.SummaryHealthPercent : 1f;
             bool critical = health <= 0.30f;
             bool injured = HasTendableInjury(protagonist);
-            if (!downed && !critical && !injured) return;
-            // 一旦倒地/垂危必须优先救：不再因“手头有活”或“正在照护别人”而跳过。
-            bool urgent = downed || critical;
+            if ((!downed || inBed) && !injured) return;
+            // 一旦倒地未入床或垂危且有伤必须优先救：不再因“手头有活”或“正在照护别人”而跳过。
+            bool urgent = (downed && !inBed) || (critical && injured);
             if (!urgent && !sameMap) return;
             if (!urgent && companion.CurJobDef == JobDefOf.TendPatient) return;
             if (!urgent && companion.CurJobDef == JobDefOf.Rescue) return;
@@ -470,9 +471,6 @@ namespace RimCompanion
                 && (companion.CurJobDef == JobDefOf.TendPatient || companion.CurJobDef == JobDefOf.Rescue)
                 && IsPlayerCareJob(companion)) return;
             lastAutoRescueTick = tick;
-            // 普通受伤（未倒地、未垂危、同图）且伤口都已包扎完毕时，不再反复跑去找治疗而原地打转。
-            // 只有还残留可处理的伤口、才值得再起治疗任务。倒地/垂危一律不放行到这里。
-            if (!urgent && sameMap && !HasTendableInjury(protagonist)) return;
             if (!sameMap)
             {
                 // 跨图：把主角送到助手身边（助手这边是安全的，别把助手送去危险的地方），再按正常流程救援。
@@ -492,7 +490,7 @@ namespace RimCompanion
                 if (!protagonist.Spawned || protagonist.Map != companion.Map) return;
             }
             Thing medicine = HealthAIUtility.FindBestMedicine(companion, protagonist);
-            if (downed)
+            if (downed && !inBed)
             {
                 Building_Bed bed = RestUtility.FindBedFor(protagonist, companion, false, false);
                 if (bed == null) bed = RestUtility.FindBedFor(protagonist, companion, false, true);
@@ -500,7 +498,7 @@ namespace RimCompanion
                 {
                     Job rescueJob = JobMaker.MakeJob(JobDefOf.Rescue, protagonist, bed);
                     rescueJob.count = 1;
-                    companion.jobs.TryTakeOrderedJob(rescueJob, JobTag.Misc, true);
+                    companion.jobs.TryTakeOrderedJob(rescueJob, JobTag.Misc, requestQueueing: false);
                     ShowBubble(companion, "别怕，我马上来救你！");
                 }
                 else
@@ -509,17 +507,17 @@ namespace RimCompanion
                         ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
                         : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
                     tendJob.count = 1;
-                    companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, true);
+                    companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, requestQueueing: false);
                     ShowBubble(companion, "没找到床位，我先给你处理伤口。");
                 }
             }
-            else
+            else if (injured)
             {
                 Job tendJob = medicine != null
                     ? JobMaker.MakeJob(JobDefOf.TendPatient, protagonist, medicine)
                     : JobMaker.MakeJob(JobDefOf.TendPatient, protagonist);
                 tendJob.count = 1;
-                companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, urgent);
+                companion.jobs.TryTakeOrderedJob(tendJob, JobTag.Misc, requestQueueing: !urgent);
                 ShowBubble(companion, medicine != null ? "你先别动，我拿药来给你处理伤口。" : "你先别动，我来给你处理伤口。");
             }
         }
