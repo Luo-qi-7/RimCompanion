@@ -376,9 +376,9 @@ namespace RimCompanion
                         BrainReply reply = CompanionBrain.ParseReply(content);
                         lock (autoLock)
                         {
-                            if (reply != null && !string.IsNullOrEmpty(reply.reply))
+                            if (reply != null && (!string.IsNullOrEmpty(reply.reply) || (reply.actions != null && reply.actions.Length > 0)))
                             {
-                                autoReply = reply.reply;
+                                autoReply = reply.reply ?? "";
                                 autoActions = reply.actions;
                             }
                             autoBusy = false;
@@ -390,9 +390,9 @@ namespace RimCompanion
                 }
                 lock (autoLock)
                 {
-                    if (!string.IsNullOrEmpty(autoReply))
+                    if (autoReply != null || (autoActions != null && autoActions.Length > 0))
                     {
-                        string reply = autoReply;
+                        string reply = autoReply ?? "";
                         BrainAction[] actions = autoActions;
                         autoReply = null;
                         autoActions = null;
@@ -415,7 +415,7 @@ namespace RimCompanion
                             ExecuteBrainActions(actions);
                             // 自动大脑只播报真正执行了动作的结果，避免无人操作时反复刷“晒太阳”式闲聊。
                             // 且抑制与上一条自动发言高度相似的内容，减少复读。
-                            if (hasRealAction && !SimilarChatLine(lastAutoChatText, reply))
+                            if (hasRealAction && !string.IsNullOrEmpty(reply) && !SimilarChatLine(lastAutoChatText, reply))
                             {
                                 lastAutoChatText = reply;
                                 AddChat(companion.LabelShort + "：" + reply);

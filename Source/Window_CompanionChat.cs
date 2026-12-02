@@ -188,7 +188,7 @@ namespace RimCompanion
 
             lock (gate)
             {
-                if (!string.IsNullOrEmpty(pendingReply))
+                if (pendingReply != null)
                 {
                     if (comp != null)
                     {
@@ -199,8 +199,11 @@ namespace RimCompanion
                         }
                         pendingActions = null;
                         pendingSkipActions = false;
-                        comp.AddChat((RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + (comp.ProtagonistIsGone ? "（自言自语）" : "") + "：" + pendingReply);
-                        comp.ShowBubble(comp.GetCompanion(), pendingReply);
+                        if (!string.IsNullOrEmpty(pendingReply))
+                        {
+                            comp.AddChat((RimCompanionMod.Settings == null ? "陪伴" : RimCompanionMod.Settings.companionPawnName) + (comp.ProtagonistIsGone ? "（自言自语）" : "") + "：" + pendingReply);
+                            comp.ShowBubble(comp.GetCompanion(), pendingReply);
+                        }
                     }
                     pendingReply = null;
                     waiting = false;
@@ -243,15 +246,17 @@ namespace RimCompanion
                 BrainReply reply = CompanionBrain.ParseReply(content);
                 lock (gate)
                 {
-                    if (reply != null && !string.IsNullOrEmpty(reply.reply))
+                    if (reply != null && (!string.IsNullOrEmpty(reply.reply) || (!ghost && reply.actions != null && reply.actions.Length > 0)))
                     {
-                        pendingReply = reply.reply;
+                        pendingReply = reply.reply ?? "";
                         pendingActions = ghost ? null : reply.actions;
                         pendingSkipActions = ghost ? true : directHandled;
                     }
                     else
                     {
-                        pendingReply = string.IsNullOrEmpty(content) ? "(没有回复)" : content.Trim();
+                        string fallback = string.IsNullOrEmpty(content) ? "(没有回复)" : content.Trim();
+                        if (fallback.StartsWith("<<TOOLCALLS>>", StringComparison.Ordinal)) fallback = "(没有回复)";
+                        pendingReply = fallback;
                         pendingActions = null;
                         pendingSkipActions = false;
                     }

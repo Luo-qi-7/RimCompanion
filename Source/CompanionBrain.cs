@@ -514,35 +514,45 @@ namespace RimCompanion
         private static string ExtractContent(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return null;
-            int key = raw.IndexOf("\"content\"", StringComparison.Ordinal);
-            if (key < 0) return null;
-            int colon = raw.IndexOf(':', key + 9);
-            if (colon < 0) return null;
-            int quote = raw.IndexOf('"', colon + 1);
-            if (quote < 0) return null;
-            StringBuilder sb = new StringBuilder();
-            for (int i = quote + 1; i < raw.Length; i++)
+            int searchFrom = 0;
+            while (searchFrom < raw.Length)
             {
-                char c = raw[i];
-                if (c == '"') break;
-                if (c != '\\') { sb.Append(c); continue; }
-                if (++i >= raw.Length) break;
-                char esc = raw[i];
-                if (esc == 'n') sb.Append('\n');
-                else if (esc == 'r') sb.Append('\r');
-                else if (esc == 't') sb.Append('\t');
-                else if (esc == 'u' && i + 4 < raw.Length)
+                int key = raw.IndexOf("\"content\"", searchFrom, StringComparison.Ordinal);
+                if (key < 0) return null;
+                if (key > 0 && raw[key - 1] == '\\') { searchFrom = key + 9; continue; }
+                int colon = key + 9;
+                while (colon < raw.Length && char.IsWhiteSpace(raw[colon])) colon++;
+                if (colon >= raw.Length || raw[colon] != ':') { searchFrom = key + 9; continue; }
+                int valStart = colon + 1;
+                while (valStart < raw.Length && char.IsWhiteSpace(raw[valStart])) valStart++;
+                if (valStart >= raw.Length || raw[valStart] != '"') return null;
+                StringBuilder sb = new StringBuilder();
+                for (int i = valStart + 1; i < raw.Length; i++)
                 {
-                    int code;
-                    if (int.TryParse(raw.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                    char c = raw[i];
+                    if (c == '"') break;
+                    if (c != '\\') { sb.Append(c); continue; }
+                    if (++i >= raw.Length) break;
+                    char esc = raw[i];
+                    if (esc == 'n') sb.Append('\n');
+                    else if (esc == 'r') sb.Append('\r');
+                    else if (esc == 't') sb.Append('\t');
+                    else if (esc == 'b') sb.Append('\b');
+                    else if (esc == 'f') sb.Append('\f');
+                    else if (esc == 'u' && i + 4 < raw.Length)
                     {
-                        sb.Append((char)code);
-                        i += 4;
+                        int code;
+                        if (int.TryParse(raw.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                        {
+                            sb.Append((char)code);
+                            i += 4;
+                        }
                     }
+                    else sb.Append(esc);
                 }
-                else sb.Append(esc);
+                return sb.ToString();
             }
-            return sb.ToString();
+            return null;
         }
 
         public static BrainReply ParseReply(string content)
@@ -582,10 +592,19 @@ namespace RimCompanion
             if (arrStart < 0) return r;
             int depth = 0;
             int objStart = -1;
+            bool inStr = false;
             for (int i = arrStart; i < json.Length; i++)
             {
-                if (json[i] == '{') { if (depth == 0) objStart = i; depth++; }
-                else if (json[i] == '}')
+                char c = json[i];
+                if (inStr)
+                {
+                    if (c == '\\') { i++; continue; }
+                    if (c == '"') inStr = false;
+                    continue;
+                }
+                if (c == '"') { inStr = true; continue; }
+                if (c == '{') { if (depth == 0) objStart = i; depth++; }
+                else if (c == '}')
                 {
                     depth--;
                     if (depth == 0 && objStart >= 0)
@@ -594,12 +613,14 @@ namespace RimCompanion
                         BrainAction a = new BrainAction();
                         a.tool = ReadJsonString(obj, "tool");
                         a.text = ReadJsonString(obj, "text");
+                        a.target = ReadJsonString(obj, "target");
                         a.action = ReadJsonString(obj, "action");
                         a.need = ReadJsonString(obj, "need");
                         a.care = ReadJsonString(obj, "care");
                         a.preset = ReadJsonString(obj, "preset");
                         a.stuff = ReadJsonString(obj, "stuff");
                         a.amount = ReadJsonFloat(obj, "amount");
+                        a.durationDays = (int)ReadJsonFloat(obj, "durationDays");
                         a.x = (int)ReadJsonFloat(obj, "x");
                         a.z = (int)ReadJsonFloat(obj, "z");
                         if (!string.IsNullOrEmpty(a.tool))
@@ -619,20 +640,42 @@ namespace RimCompanion
         private static string ExtractToolCalls(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return null;
-            int key = raw.IndexOf("\"tool_calls\"", StringComparison.Ordinal);
-            if (key < 0) return null;
-            int arrStart = raw.IndexOf('[', key);
-            if (arrStart < 0) return null;
-            int depth = 0;
-            for (int i = arrStart; i < raw.Length; i++)
+            int searchFrom = 0;
+            while (searchFrom < raw.Length)
             {
-                char c = raw[i];
-                if (c == '[') depth++;
-                else if (c == ']')
+                int key = raw.IndexOf("\"tool_calls\"", searchFrom, StringComparison.Ordinal);
+                if (key < 0) return null;
+                if (key > 0 && raw[key - 1] == '\\') { searchFrom = key + 12; continue; }
+                int colon = key + 12;
+                while (colon < raw.Length && char.IsWhiteSpace(raw[colon])) colon++;
+                if (colon >= raw.Length || raw[colon] != ':') { searchFrom = key + 12; continue; }
+                int arrStart = colon + 1;
+                while (arrStart < raw.Length && char.IsWhiteSpace(raw[arrStart])) arrStart++;
+                if (arrStart >= raw.Length || raw[arrStart] != '[') return null;
+                int depth = 0;
+                bool inStr = false;
+                for (int i = arrStart; i < raw.Length; i++)
                 {
-                    depth--;
-                    if (depth == 0) return raw.Substring(arrStart, i - arrStart + 1);
+                    char c = raw[i];
+                    if (inStr)
+                    {
+                        if (c == '\\') { i++; continue; }
+                        if (c == '"') inStr = false;
+                        continue;
+                    }
+                    if (c == '"') { inStr = true; continue; }
+                    if (c == '[') depth++;
+                    else if (c == ']')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            string arr = raw.Substring(arrStart, i - arrStart + 1);
+                            return arr.IndexOf('{') < 0 ? null : arr;
+                        }
+                    }
                 }
+                return null;
             }
             return null;
         }
@@ -650,9 +693,17 @@ namespace RimCompanion
             List<BrainAction> acts = new List<BrainAction>();
             // 逐个顶层对象解析 tool_call
             int depth = 0, objStart = -1;
+            bool inStr = false;
             for (int i = 0; i < arr.Length; i++)
             {
                 char c = arr[i];
+                if (inStr)
+                {
+                    if (c == '\\') { i++; continue; }
+                    if (c == '"') inStr = false;
+                    continue;
+                }
+                if (c == '"') { inStr = true; continue; }
                 if (c == '{') { if (depth == 0) objStart = i; depth++; }
                 else if (c == '}')
                 {
@@ -716,45 +767,74 @@ namespace RimCompanion
 
         private static string ReadJsonString(string json, string field)
         {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(field)) return null;
             string key = "\"" + field + "\"";
-            int p = json.IndexOf(key, StringComparison.Ordinal);
-            if (p < 0) return null;
-            int colon = json.IndexOf(':', p + key.Length);
-            if (colon < 0) return null;
-            int q = json.IndexOf('"', colon + 1);
-            if (q < 0) return null;
-            StringBuilder sb = new StringBuilder();
-            for (int i = q + 1; i < json.Length; i++)
+            int searchFrom = 0;
+            while (searchFrom < json.Length)
             {
-                char c = json[i];
-                if (c == '"') return sb.ToString();
-                if (c == '\\' && i + 1 < json.Length)
+                int p = json.IndexOf(key, searchFrom, StringComparison.Ordinal);
+                if (p < 0) return null;
+                if (p > 0 && json[p - 1] == '\\') { searchFrom = p + key.Length; continue; }
+                int colon = p + key.Length;
+                while (colon < json.Length && char.IsWhiteSpace(json[colon])) colon++;
+                if (colon >= json.Length || json[colon] != ':') { searchFrom = p + key.Length; continue; }
+                int q = colon + 1;
+                while (q < json.Length && char.IsWhiteSpace(json[q])) q++;
+                if (q >= json.Length || json[q] != '"') return null;
+                StringBuilder sb = new StringBuilder();
+                for (int i = q + 1; i < json.Length; i++)
                 {
-                    i++;
-                    char e = json[i];
-                    if (e == 'n') sb.Append('\n');
-                    else if (e == 'r') sb.Append('\r');
-                    else if (e == 't') sb.Append('\t');
-                    else sb.Append(e);
+                    char c = json[i];
+                    if (c == '"') return sb.ToString();
+                    if (c == '\\' && i + 1 < json.Length)
+                    {
+                        i++;
+                        char e = json[i];
+                        if (e == 'n') sb.Append('\n');
+                        else if (e == 'r') sb.Append('\r');
+                        else if (e == 't') sb.Append('\t');
+                        else if (e == 'b') sb.Append('\b');
+                        else if (e == 'f') sb.Append('\f');
+                        else if (e == 'u' && i + 4 < json.Length)
+                        {
+                            int code;
+                            if (int.TryParse(json.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                            {
+                                sb.Append((char)code);
+                                i += 4;
+                            }
+                        }
+                        else sb.Append(e);
+                    }
+                    else sb.Append(c);
                 }
-                else sb.Append(c);
+                return sb.ToString();
             }
-            return sb.ToString();
+            return null;
         }
 
         private static float ReadJsonFloat(string json, string field)
         {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(field)) return 0f;
             string key = "\"" + field + "\"";
-            int p = json.IndexOf(key, StringComparison.Ordinal);
-            if (p < 0) return 0f;
-            int colon = json.IndexOf(':', p + key.Length);
-            if (colon < 0) return 0f;
-            int start = colon + 1;
-            while (start < json.Length && (json[start] == ' ' || json[start] == '\t')) start++;
-            int end = start;
-            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '-' || json[end] == '.')) end++;
-            float value;
-            return float.TryParse(json.Substring(start, end - start), out value) ? value : 0f;
+            int searchFrom = 0;
+            while (searchFrom < json.Length)
+            {
+                int p = json.IndexOf(key, searchFrom, StringComparison.Ordinal);
+                if (p < 0) return 0f;
+                if (p > 0 && json[p - 1] == '\\') { searchFrom = p + key.Length; continue; }
+                int colon = p + key.Length;
+                while (colon < json.Length && char.IsWhiteSpace(json[colon])) colon++;
+                if (colon >= json.Length || json[colon] != ':') { searchFrom = p + key.Length; continue; }
+                int start = colon + 1;
+                while (start < json.Length && char.IsWhiteSpace(json[start])) start++;
+                int end = start;
+                while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '-' || json[end] == '.')) end++;
+                if (end <= start) return 0f;
+                float value;
+                return float.TryParse(json.Substring(start, end - start), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value) ? value : 0f;
+            }
+            return 0f;
         }
 
         private static string EscapeJson(string s)
